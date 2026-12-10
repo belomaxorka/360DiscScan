@@ -22,6 +22,9 @@
 #define ACCENT UINT32_C(0xff63c5ef)
 #define BACKGROUND UINT32_C(0xff101923)
 #define BLOCK "█"
+#define LEGEND_MARK "■"
+
+enum { MAP_ROW_PITCH = 24, MAP_LEGEND_GAP = MAP_ROW_PITCH - XSDK_TEXT_CELL_HEIGHT };
 
 static const uint32_t tile_colors[] = { 0xff627182, 0xff68da8f, 0xffffce66, 0xffff6875 };
 
@@ -54,7 +57,7 @@ static Screen make_screen(uint32_t width, uint32_t height)
     screen.detail_y = screen.bottom - 128;
     screen.columns = (uint32_t)(screen.right - screen.left) / 30;
     if (screen.detail_y > screen.grid_y)
-        screen.rows = (uint32_t)(screen.detail_y - screen.grid_y) / 24;
+        screen.rows = (uint32_t)(screen.detail_y - screen.grid_y) / MAP_ROW_PITCH;
     if (screen.columns > 45)
         screen.columns = 45;
     if (screen.rows > 16)
@@ -179,7 +182,7 @@ static void draw_map(const Screen *screen, const DsView *view)
     for (uint32_t row = 0; row * screen->columns < count; ++row) {
         const uint32_t begin = row * screen->columns;
         const uint32_t cells = count - begin < screen->columns ? count - begin : screen->columns;
-        const int32_t y = screen->grid_y + (int32_t)row * 24;
+        const int32_t y = screen->grid_y + MAP_LEGEND_GAP + (int32_t)row * MAP_ROW_PITCH;
         for (unsigned state = DS_GRAY; state <= DS_RED; ++state) {
             char glyphs[45 * 7 + 1], *out = glyphs;
             bool used = false;
@@ -200,7 +203,8 @@ static void draw_map(const Screen *screen, const DsView *view)
     }
     const uint32_t position = view->selected - view->page_start;
     xsdk_text_draw(screen->left + (int32_t)(position % screen->columns) * 30 + 20,
-                   screen->grid_y + (int32_t)(position / screen->columns) * 24, 1, INK, "<");
+                   screen->grid_y + MAP_LEGEND_GAP + (int32_t)(position / screen->columns) * MAP_ROW_PITCH,
+                   1, INK, "<");
 }
 
 static void draw_speed(const Screen *screen, const DsView *view)
@@ -406,10 +410,11 @@ static void draw(const Screen *screen, const DsView *view, const DiscDriveInfo *
                  "Page %" PRIu32 "/%" PRIu32 " | Checked %" PRIu32 "/%" PRIu32 " | %s",
                  view->page_start / page_size + 1, (view->cells - 1) / page_size + 1,
                  view->page_checked, view->page_cells, screen->follow ? "Follow" : "Manual");
-            line(screen, x, screen->grid_y - 20, 1, tile_colors[DS_GREEN], BLOCK " First");
-            line(screen, x + 90, screen->grid_y - 20, 1, tile_colors[DS_YELLOW], BLOCK " Recovered");
-            line(screen, x + 220, screen->grid_y - 20, 1, tile_colors[DS_RED], BLOCK " Unread");
-            line(screen, x + 330, screen->grid_y - 20, 1, tile_colors[DS_GRAY], BLOCK " Pending");
+            const int32_t legend_y = screen->grid_y - XSDK_TEXT_CELL_HEIGHT;
+            line(screen, x, legend_y, 1, tile_colors[DS_GREEN], LEGEND_MARK " First");
+            line(screen, x + 90, legend_y, 1, tile_colors[DS_YELLOW], LEGEND_MARK " Recovered");
+            line(screen, x + 220, legend_y, 1, tile_colors[DS_RED], LEGEND_MARK " Unread");
+            line(screen, x + 330, legend_y, 1, tile_colors[DS_GRAY], LEGEND_MARK " Pending");
         }
         draw_map(screen, view);
         draw_detail(screen, view);

@@ -4,6 +4,7 @@
 
 - Limit cumulative file-open time before another attempt and show the file being opened and the number of consecutive failures.
 - Record individual open attempts and their status in `opens.csv`. Keep the ranges of inaccessible files unchecked.
+- Separate the map legend from the first row of blocks, including in the compact layout.
 
 ## 1.0.0
 
