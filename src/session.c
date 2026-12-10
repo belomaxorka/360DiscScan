@@ -15,7 +15,7 @@
 
 enum {
     QUICK_BYTES = DS_MIDDLE_SIZE, CHECKPOINT_US = 5000000, SAMPLE_US = 1000000,
-    BENCH_WINDOW_TILES = 32, SPINDLE_SETTLE_MS = 3000, SPINDLE_POLL_MS = 50,
+    BENCH_WINDOW_TILES = 32, BENCH_AUDIO_WINDOW_TILES = 128, SPINDLE_SETTLE_MS = 3000, SPINDLE_POLL_MS = 50,
     AUDIO_BLOCK_BYTES = OPTICAL_AUDIO_REQUEST_SECTORS * OPTICAL_AUDIO_SECTOR_BYTES,
     AUDIO_BUFFER_ALIGNMENT = 4096,
 };
@@ -37,7 +37,7 @@ typedef struct {
     OpticalInventory inventory;
     Cell *cells;
     uint32_t cell_count, current_cell, shown_files;
-    DsSpindleProfile profile;
+    DsSpindleProfile dvd_profile, cd_profile;
     DsSpindleReport spindle;
     uint64_t inventory_bytes, planned_bytes, read_bytes, unread_bytes;
     uint64_t started_us, finished_us, speed_sample_us, speed_sample_bytes, pending_read_start_us;
@@ -50,8 +50,9 @@ typedef struct {
 } DiscSession;
 
 static DiscSession session;
-static DsSpindlePolicy spindle_policy;
+static DsSpindlePolicy dvd_spindle_policy, cd_spindle_policy;
 static DiscSpindle spindle_device;
+static DiscCdSpindle cd_spindle_device;
 
 uint64_t ds_now_us(void)
 {
@@ -88,8 +89,10 @@ const char *ds_outcome_name(DsOutcome outcome)
 
 const char *ds_spindle_profile_name(DsSpindleProfile profile)
 {
-    static const char *const labels[] = { "Auto", "Quiet", "Slow", "Fast", "Full" };
-    return (unsigned)profile <= DS_SPINDLE_PROFILE_4 ? labels[profile] : "Unknown";
+    static const char *const labels[] = {
+        "Auto", "Quiet", "Slow", "Fast", "Full", "CD Profile 1", "CD Profile 2",
+    };
+    return (unsigned)profile <= DS_SPINDLE_CD_PROFILE_2 ? labels[profile] : "Unknown";
 }
 
 static void sample_speed_locked(uint64_t now, bool final)
@@ -168,7 +171,8 @@ static uint32_t make_samples(Cell *cells, const OpticalInventory *inventory, DsS
 
 static bool make_benchmark(const OpticalInventory *inventory, Cell **cells, DsSummary *summary)
 {
-    const uint32_t windows = inventory->audio_cd ? 1 : DS_PROFILE_COUNT;
+    const uint32_t windows = inventory->audio_cd && summary->profiles[1].profile == DS_SPINDLE_AUTO
+        ? 1 : DS_PROFILE_COUNT;
     if (!inventory->count)
         return true;
     size_t largest = 0;
@@ -177,21 +181,31 @@ static bool make_benchmark(const OpticalInventory *inventory, Cell **cells, DsSu
             largest = i;
     }
     const uint64_t file_size = inventory->files[largest].size;
-    const uint32_t block_bytes = inventory->audio_cd && file_size && file_size < summary->max_request_bytes
-        ? (uint32_t)file_size : summary->max_request_bytes;
-    const uint64_t available = file_size / block_bytes / windows;
-    const uint32_t tiles = available < BENCH_WINDOW_TILES ? (uint32_t)available : BENCH_WINDOW_TILES;
+    const uint32_t distinct_ranges = inventory->audio_cd ? 1 : windows;
+    uint32_t block_bytes = summary->max_request_bytes;
+    if (inventory->audio_cd && file_size < block_bytes) {
+        block_bytes = (uint32_t)file_size;
+        block_bytes -= block_bytes % OPTICAL_AUDIO_SECTOR_BYTES;
+    }
+    if (!block_bytes)
+        return true;
+    const uint64_t available = file_size / block_bytes / distinct_ranges;
+    const uint32_t tile_limit = inventory->audio_cd ? BENCH_AUDIO_WINDOW_TILES : BENCH_WINDOW_TILES;
+    const uint32_t tiles = available < tile_limit ? (uint32_t)available : tile_limit;
     if (!tiles)
         return true;
     *cells = calloc(windows * tiles, sizeof **cells);
     if (!*cells)
         return false;
-    summary->planned_bytes = (uint64_t)windows * tiles * block_bytes;
-    uint64_t offset = (file_size - summary->planned_bytes) / 2;
-    offset -= offset % block_bytes;
+    const uint64_t window_bytes = (uint64_t)tiles * block_bytes;
+    summary->planned_bytes = windows * window_bytes;
+    const uint64_t center = (file_size - distinct_ranges * window_bytes) / 2;
+    uint64_t offset = center - center % block_bytes;
     for (uint32_t window = 0; window < windows; ++window) {
-        const DsSpindleProfile profile = window ? summary->spindle.profile : DS_SPINDLE_AUTO;
-        summary->profiles[window].planned_bytes = tiles * (uint64_t)block_bytes;
+        if (inventory->audio_cd)
+            offset = center - center % block_bytes;
+        const DsSpindleProfile profile = summary->profiles[window].profile;
+        summary->profiles[window].planned_bytes = window_bytes;
         for (uint32_t i = 0; i < tiles; ++i) {
             make_cell(&(*cells)[summary->total_cells++], largest, offset, block_bytes, profile);
             offset += block_bytes;
@@ -404,35 +418,45 @@ static void publish_spindle(const DsSpindleReport *spindle, DsPhase phase)
     unlock();
 }
 
-static bool prepare_spindle(DsSummary *summary, DsSpindleProfile profile)
+static bool prepare_spindle(DsSummary *summary, DsSpindleProfile profile, bool audio_cd)
 {
     DsSpindleReport state = { .profile = profile };
     DsSpindleBackend backend = { 0 };
+    DsSpindlePolicy *const policy = audio_cd ? &cd_spindle_policy : &dvd_spindle_policy;
+    const DsSpindlePolicy *const other = audio_cd ? &dvd_spindle_policy : &cd_spindle_policy;
+    const bool other_restore_failed = other->restore_attempted && !other->restore.ok;
     const bool fixed = profile != DS_SPINDLE_AUTO;
-    if (fixed) {
+    if (fixed && !other_restore_failed) {
         publish_spindle(&state, DS_SPINDLE);
-        if (!spindle_policy.restore_attempted || spindle_policy.restore.ok) {
+        if (!policy->restore_attempted || policy->restore.ok) {
             state.backend_busy = session.drive_request_busy;
             if (!state.backend_busy) {
-                const NTSTATUS status = disc_spindle_open(&spindle_device, &backend);
+                const NTSTATUS status = audio_cd ? disc_cd_spindle_open(&cd_spindle_device, &backend) :
+                    disc_spindle_open(&spindle_device, &backend);
                 state.backend_failed = status != STATUS_SUCCESS;
                 state.backend_status = (uint32_t)status;
             }
         }
     }
 
-    state.start = ds_spindle_prepare(&spindle_policy, profile, &backend);
+    state.start = other_restore_failed ? DS_SPINDLE_START_RESTORE_BLOCKED :
+        ds_spindle_prepare(policy, profile, &backend);
     state.prepared = true;
-    if (state.start == DS_SPINDLE_START_RESTORE_BLOCKED) {
-        state.restore_attempted = spindle_policy.restore_attempted;
-        state.restore_ok = spindle_policy.restore.ok;
-        state.restore_status = spindle_policy.restore.status;
+    if (audio_cd)
+        state.cd = cd_spindle_device.report;
+    if (other_restore_failed) {
+        state.prior_restore_blocked = true;
+        state.prior_restore_status = other->restore.status;
+    } else if (state.start == DS_SPINDLE_START_RESTORE_BLOCKED) {
+        state.restore_attempted = policy->restore_attempted;
+        state.restore_ok = policy->restore.ok;
+        state.restore_status = policy->restore.status;
     } else {
-        state.apply_attempted = spindle_policy.apply_attempted;
-        state.apply_status = spindle_policy.apply.status;
+        state.apply_attempted = policy->apply_attempted;
+        state.apply_status = policy->apply.status;
     }
     const bool ready = state.start == DS_SPINDLE_START_AUTO || state.start == DS_SPINDLE_START_APPLIED;
-    if (summary->mode != DS_BENCHMARK || fixed || !ready)
+    if (summary->mode != DS_BENCHMARK || summary->profiles[1].profile == DS_SPINDLE_AUTO || fixed || !ready)
         summary->spindle = state;
     publish_spindle(&state, fixed ? DS_SPINDLE : DS_READING);
     if (!ready) {
@@ -445,8 +469,8 @@ static bool prepare_spindle(DsSummary *summary, DsSpindleProfile profile)
     }
 
     if (fixed) {
-        // The motor needs time to respond. Cancellation can skip the wait
-        // before any further data request; cleanup still returns it to Quiet.
+        // The motor needs time to respond. Cancellation can skip this wait
+        // before any further data request. Cleanup can still restore the profile.
         for (unsigned waited = 0; waited < SPINDLE_SETTLE_MS && !cancelled(NULL); waited += SPINDLE_POLL_MS)
             xsdk_thread_sleep(SPINDLE_POLL_MS);
     }
@@ -458,18 +482,28 @@ static bool prepare_spindle(DsSummary *summary, DsSpindleProfile profile)
     return true;
 }
 
-static void finish_spindle(DsSummary *summary)
+static void finish_spindle(DsSummary *summary, bool audio_cd)
 {
-    if (summary->spindle.apply_attempted) {
-        const bool restored = ds_spindle_finish(&spindle_policy);
-        summary->spindle.restore_attempted = spindle_policy.restore_attempted;
+    DsSpindlePolicy *const policy = audio_cd ? &cd_spindle_policy : &dvd_spindle_policy;
+    if (policy->restore_pending) {
+        if (audio_cd)
+            cd_spindle_device.media_changed = summary->outcome == DS_MEDIA_REMOVED;
+        const bool restored = ds_spindle_finish(policy);
+        summary->spindle.restore_attempted = policy->restore_attempted;
         summary->spindle.restore_ok = restored;
-        summary->spindle.restore_status = spindle_policy.restore.status;
+        summary->spindle.restore_status = policy->restore.status;
+        if (audio_cd)
+            summary->spindle.cd = cd_spindle_device.report;
+        if (audio_cd && !restored && summary->outcome == DS_COMPLETE)
+            summary->outcome = DS_SPINDLE_ERROR;
         publish_spindle(&summary->spindle, DS_SAVING);
         if (restored)
             xsdk_thread_sleep(SPINDLE_SETTLE_MS);
     }
-    disc_spindle_close(&spindle_device);
+    if (audio_cd)
+        disc_cd_spindle_close(&cd_spindle_device);
+    else
+        disc_spindle_close(&spindle_device);
 }
 
 static void read_tile(DsReport *report, DsSummary *summary, Reader *reader, Cell *cell)
@@ -540,8 +574,8 @@ static void run_plan(DsReport *report, DsSummary *summary, Reader *reader, Cell 
                 summary->outcome = DS_CANCELLED;
                 break;
             }
-            if (!reader->audio_cd && (!prepared || active != tile.profile)) {
-                if (!prepare_spindle(summary, tile.profile))
+            if (!prepared || active != tile.profile) {
+                if (!prepare_spindle(summary, tile.profile, reader->audio_cd))
                     break;
                 active = tile.profile;
                 prepared = true;
@@ -600,8 +634,10 @@ static uint32_t scan_worker(void *context)
     DsSummary summary = {
         .mode = session.mode, .drive = session.drive,
         .max_request_bytes = session.mode == DS_QUICK ? QUICK_BYTES : DS_BLOCK_SIZE,
-        .spindle = { .profile = session.profile },
+        .spindle = { .profile = session.dvd_profile },
     };
+    if (summary.mode == DS_BENCHMARK)
+        summary.profiles[1].profile = session.dvd_profile;
     Cell *cells = NULL;
     Reader reader = { .report = &report, .checksum = summary.mode == DS_QUICK };
     if (!ds_report_begin(&report)) {
@@ -619,12 +655,14 @@ static uint32_t scan_worker(void *context)
     reader.audio_cd = !cancelled(NULL) && optical_audio_cd_present();
     if (reader.audio_cd) {
         summary.max_request_bytes = AUDIO_BLOCK_BYTES;
-        summary.spindle = (DsSpindleReport){
-            .profile = DS_SPINDLE_AUTO, .start = DS_SPINDLE_START_AUTO, .prepared = true,
-        };
+        summary.spindle = (DsSpindleReport){ .profile = session.cd_profile };
+        if (summary.mode == DS_BENCHMARK)
+            summary.profiles[1].profile = session.cd_profile;
         lock();
         session.inventory.audio_cd = true;
-        session.spindle = summary.spindle;
+        session.spindle = (DsSpindleReport){
+            .profile = summary.mode == DS_BENCHMARK ? DS_SPINDLE_AUTO : session.cd_profile,
+        };
         unlock();
     }
     OpticalInventory inventory = reader.audio_cd ? optical_audio_inventory(cancelled, NULL) :
@@ -689,8 +727,7 @@ finish:
     lock();
     session.phase = DS_SAVING;
     unlock();
-    if (!reader.audio_cd)
-        finish_spindle(&summary);
+    finish_spindle(&summary, reader.audio_cd);
     if (reader.audio_cd && reader.buffer)
         MmFreePhysicalMemory(0, reader.buffer);
     else
@@ -724,7 +761,8 @@ void ds_session_dispose(void)
     session.cells = NULL;
 }
 
-bool ds_session_start(DsMode mode, const DiscDriveInfo *drive, DsSpindleProfile profile)
+bool ds_session_start(DsMode mode, const DiscDriveInfo *drive, DsSpindleProfile dvd_profile,
+                      DsSpindleProfile cd_profile)
 {
     if (ds_session_running())
         return false;
@@ -733,8 +771,11 @@ bool ds_session_start(DsMode mode, const DiscDriveInfo *drive, DsSpindleProfile 
     session.phase = DS_INVENTORY;
     session.outcome = DS_RUNNING;
     session.mode = mode;
-    session.profile = mode == DS_BENCHMARK && profile == DS_SPINDLE_AUTO ? DS_SPINDLE_PROFILE_4 : profile;
-    session.spindle = (DsSpindleReport){ .profile = mode == DS_BENCHMARK ? DS_SPINDLE_AUTO : session.profile };
+    session.dvd_profile = mode == DS_BENCHMARK && dvd_profile == DS_SPINDLE_AUTO ? DS_SPINDLE_PROFILE_4 : dvd_profile;
+    session.cd_profile = cd_profile;
+    session.spindle = (DsSpindleReport){
+        .profile = mode == DS_BENCHMARK ? DS_SPINDLE_AUTO : session.dvd_profile,
+    };
     session.drive = *drive;
     session.drive_request_busy = disc_drive_busy();
     session.report_path[0] = 0;

@@ -23,7 +23,7 @@ static DsSpindleReply set_profile(void *context, DsSpindleProfile profile)
     Drive *const drive = context;
     CHECK(!drive->active);
     CHECK(!drive->must_be_inactive || !*drive->must_be_inactive);
-    CHECK(profile >= DS_SPINDLE_PROFILE_1 && profile <= DS_SPINDLE_PROFILE_4);
+    CHECK(profile >= DS_SPINDLE_PROFILE_1 && profile <= DS_SPINDLE_CD_PROFILE_2);
     drive->set_calls++;
     drive->profile = profile;
     drive->active = true;
@@ -70,7 +70,7 @@ static void test_capability_gate(void)
     CHECK(!policy.apply_attempted && !policy.restore_pending && ds_spindle_finish(&policy));
     CHECK(ds_spindle_prepare(&policy, DS_SPINDLE_PROFILE_3, NULL) == DS_SPINDLE_START_UNAVAILABLE);
     CHECK(!policy.apply_attempted && !policy.restore_pending && ds_spindle_finish(&policy));
-    CHECK(ds_spindle_prepare(&policy, (DsSpindleProfile)5, &backend) == DS_SPINDLE_START_INVALID);
+    CHECK(ds_spindle_prepare(&policy, (DsSpindleProfile)7, &backend) == DS_SPINDLE_START_INVALID);
     CHECK(drive.set_calls == 0 && drive.restore_calls == 0);
 }
 
@@ -78,6 +78,7 @@ static void test_fixed_profiles(void)
 {
     const DsSpindleProfile profiles[] = {
         DS_SPINDLE_PROFILE_1, DS_SPINDLE_PROFILE_2, DS_SPINDLE_PROFILE_3, DS_SPINDLE_PROFILE_4,
+        DS_SPINDLE_CD_PROFILE_1, DS_SPINDLE_CD_PROFILE_2,
     };
     for (size_t i = 0; i < sizeof profiles / sizeof profiles[0]; i++) {
         DsSpindlePolicy policy = {0};
@@ -117,7 +118,7 @@ static void test_reentry_restores_first(void)
     const DsSpindleBackend next_backend = mock_backend(&next);
     DsSpindlePolicy policy = {0};
     CHECK(ds_spindle_prepare(&policy, DS_SPINDLE_PROFILE_1, &original_backend) == DS_SPINDLE_START_APPLIED);
-    CHECK(ds_spindle_prepare(&policy, (DsSpindleProfile)5, &next_backend) == DS_SPINDLE_START_INVALID);
+    CHECK(ds_spindle_prepare(&policy, (DsSpindleProfile)7, &next_backend) == DS_SPINDLE_START_INVALID);
     CHECK(original.restore_calls == 0 && next.set_calls == 0);
 
     CHECK(ds_spindle_prepare(&policy, DS_SPINDLE_PROFILE_2, &next_backend) == DS_SPINDLE_START_APPLIED);

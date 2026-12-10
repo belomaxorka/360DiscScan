@@ -8,6 +8,7 @@
 
 typedef struct {
     uint64_t planned_bytes, read_bytes, requests, io_us;
+    DsSpindleProfile profile;
 } DsProfileStats;
 
 typedef struct {

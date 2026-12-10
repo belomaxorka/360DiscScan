@@ -30,6 +30,9 @@ typedef struct {
     uint32_t apply_status, restore_status;
     bool backend_busy, backend_failed;
     uint32_t backend_status;
+    bool prior_restore_blocked;
+    uint32_t prior_restore_status;
+    DsCdSpindleReport cd;
 } DsSpindleReport;
 
 typedef struct {
@@ -65,7 +68,7 @@ typedef struct {
 
 uint64_t ds_now_us(void);
 void ds_session_init(void);
-bool ds_session_start(DsMode mode, const DiscDriveInfo *drive, DsSpindleProfile profile);
+bool ds_session_start(DsMode mode, const DiscDriveInfo *drive, DsSpindleProfile dvd_profile, DsSpindleProfile cd_profile);
 void ds_session_cancel(void);
 void ds_session_view(DsView *view, uint32_t selected, uint32_t page_size, bool follow);
 bool ds_session_running(void);

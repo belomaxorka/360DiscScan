@@ -24,15 +24,15 @@
 #define BLOCK "█"
 #define LEGEND_MARK "■"
 
-enum { MAP_ROW_PITCH = 24, MAP_LEGEND_GAP = MAP_ROW_PITCH - XSDK_TEXT_CELL_HEIGHT };
+enum { MAP_ROW_PITCH = 24, MAP_LEGEND_GAP = MAP_ROW_PITCH - XSDK_TEXT_CELL_HEIGHT, MEDIA_POLL_MS = 750 };
 
 static const uint32_t tile_colors[] = { 0xff627182, 0xff68da8f, 0xffffce66, 0xffff6875 };
 
 typedef struct {
     uint32_t width, height, columns, rows, selected;
     int32_t left, right, top, bottom, grid_y, detail_y, page_status_x;
-    DsSpindleProfile spindle_profile;
-    bool graph, compact, follow;
+    DsSpindleProfile dvd_profile, cd_profile;
+    bool graph, compact, follow, audio_cd_present;
 } Screen;
 
 typedef struct {
@@ -44,7 +44,7 @@ static Screen make_screen(uint32_t width, uint32_t height)
 {
     const bool compact = height < 600;
     Screen screen = {
-        .width = width, .height = height, .compact = compact, .follow = true, .spindle_profile = DS_SPINDLE_AUTO,
+        .width = width, .height = height, .compact = compact, .follow = true,
         .left = (int32_t)(width / 12), .right = (int32_t)(width - width / 12),
         .top = (int32_t)(height / 12), .bottom = (int32_t)(height - height / 12)
     };
@@ -117,7 +117,7 @@ static const char *phase_name(const DsView *view)
     case DS_INVENTORY: return "Detecting disc and listing readable ranges";
     case DS_READING:
         if (view->mode == DS_BENCHMARK)
-            return view->audio_cd ? "Measuring Audio CD throughput in Auto" : "Measuring DVD throughput";
+            return view->audio_cd ? "Measuring Audio CD throughput" : "Measuring DVD throughput";
         if (view->audio_cd)
             return view->mode == DS_QUICK ? "Reading Audio CD samples" : "Scanning audio tracks";
         return view->mode == DS_QUICK ? "Reading sample ranges" : "Scanning accessible files";
@@ -132,7 +132,7 @@ static const char *phase_name(const DsView *view)
         case DS_NO_FILES: return view->audio_cd ? "No readable audio track ranges found" : "No readable file ranges found";
         case DS_RESOURCE_ERROR: return "Could not start or allocate the scan";
         case DS_REPORT_ERROR: return "Could not save report";
-        case DS_SPINDLE_ERROR: return "Drive profile command failed. See summary.json.";
+        case DS_SPINDLE_ERROR: return "Drive profile unavailable or unverified. See summary.json.";
         case DS_PARTIAL_RETRY_BUDGET: return "Partial pass: retry time limit";
         case DS_PARTIAL_FILE_ACCESS: return view->audio_cd ? "Partial pass: CD access errors" : "Partial pass: file open errors";
         case DS_RUNNING: break;
@@ -275,7 +275,7 @@ static void draw_detail(const Screen *screen, const DsView *view)
         const char *unit = view->audio_cd ? "KiB" : "MiB";
         const double average = elapsed > 0 ? (double)view->read_bytes / elapsed / scale : 0;
         line(screen, x, y, 1, INK, "Latest %.2f %s/s  Avg %.2f %s/s", (double)view->recent_bps / scale, unit, average, unit);
-        line(screen, x, y + 20, 1, MUTED, "Unique bytes per elapsed second");
+        line(screen, x, y + 20, 1, MUTED, "Read bytes per elapsed second");
     } else if (view->cells) {
         draw_path(screen, y, INK, view->file);
         const DsBlockResult *result = &view->tile.result;
@@ -364,21 +364,25 @@ static void draw_progress(const Screen *screen, const DsView *view, int32_t y)
          read, planned, screen->compact ? " " : " | ", unread_amount, unread_percent);
 }
 
-static void draw_spindle(const Screen *screen, const DsSpindleReport *spindle, int32_t y)
+static void draw_spindle(const Screen *screen, const DsSpindleReport *spindle, bool audio_cd, int32_t y)
 {
     const int32_t x = screen->left;
     const char *name = ds_spindle_profile_name(spindle->profile);
+    const char *apply_label = audio_cd ? "Apply" : "Set";
     if (spindle->apply_attempted && spindle->restore_attempted) {
         const uint32_t color = spindle->start == DS_SPINDLE_START_APPLIED && spindle->restore_ok
             ? MUTED : tile_colors[DS_RED];
-        line(screen, x, y, 1, color, "%s | Set 0x%08" PRIX32 " | Restore 0x%08" PRIX32,
-             name, spindle->apply_status, spindle->restore_status);
+        line(screen, x, y, 1, color, "%s | %s 0x%08" PRIX32 " | Restore 0x%08" PRIX32,
+             name, apply_label, spindle->apply_status, spindle->restore_status);
     } else if (spindle->restore_attempted) {
         line(screen, x, y, 1, spindle->restore_ok ? MUTED : tile_colors[DS_RED],
              "%s | Restore 0x%08" PRIX32, name, spindle->restore_status);
     } else if (spindle->apply_attempted) {
         line(screen, x, y, 1, spindle->start == DS_SPINDLE_START_APPLIED ? MUTED : tile_colors[DS_RED],
-             "Requested %s | Set 0x%08" PRIX32, name, spindle->apply_status);
+             "Requested %s | %s 0x%08" PRIX32, name, apply_label, spindle->apply_status);
+    } else if (spindle->prior_restore_blocked) {
+        line(screen, x, y, 1, tile_colors[DS_RED], "Prior drive restore failed | 0x%08" PRIX32,
+             spindle->prior_restore_status);
     } else if (spindle->backend_busy) {
         line(screen, x, y, 1, tile_colors[DS_RED], "%s: drive identification still pending", name);
     } else if (spindle->backend_failed) {
@@ -387,7 +391,7 @@ static void draw_spindle(const Screen *screen, const DsSpindleReport *spindle, i
     } else if (!spindle->prepared) {
         line(screen, x, y, 1, MUTED, "Requested %s | Pending", name);
     } else if (spindle->start == DS_SPINDLE_START_AUTO) {
-        line(screen, x, y, 1, MUTED, "Drive profile Auto");
+        line(screen, x, y, 1, MUTED, audio_cd ? "CD Auto" : "Drive profile Auto");
     } else {
         line(screen, x, y, 1, tile_colors[DS_RED], "Requested %s | Profile unavailable", name);
     }
@@ -407,7 +411,7 @@ static void draw(const Screen *screen, const DsView *view, const DiscDriveInfo *
         if (view->open_attempt)
             draw_path(screen, body + 60, MUTED, view->open_file);
         else
-            draw_spindle(screen, &view->spindle, body + 60);
+            draw_spindle(screen, &view->spindle, view->audio_cd, body + 60);
     }
 
     if (drive_page) {
@@ -438,8 +442,11 @@ static void draw(const Screen *screen, const DsView *view, const DiscDriveInfo *
              screen->graph ? "B Cancel   RB Map" : "B Cancel   RB Speed   D-pad Select   LT/RT Page");
     } else {
         line(screen, x, screen->bottom - 44, 1, MUTED, "A Quick  X Full  Start Speed  Y Drive  B Exit");
-        line(screen, x, screen->bottom - 23, 1, MUTED, "LB DVD Profile %s  RB %s  D-pad  LT/RT Page",
-             ds_spindle_profile_name(screen->spindle_profile), screen->graph ? "Map" : "Speed");
+        const char *profile = screen->audio_cd_present
+            ? (screen->cd_profile == DS_SPINDLE_AUTO ? "CD Auto" : ds_spindle_profile_name(screen->cd_profile))
+            : ds_spindle_profile_name(screen->dvd_profile);
+        line(screen, x, screen->bottom - 23, 1, MUTED, "LB %s%s  RB %s  D-pad  LT/RT Page",
+             screen->audio_cd_present ? "" : "DVD Profile ", profile, screen->graph ? "Map" : "Speed");
     }
 }
 
@@ -469,6 +476,7 @@ static void move_selection(Screen *screen, const DsView *view, uint16_t pressed,
 static void run_screen(Screen screen)
 {
     bool drive_page = false;
+    uint64_t next_media_poll = 0;
     Pad held = { 0 };
     const uint32_t visible = screen.columns * screen.rows;
     for (;;) {
@@ -486,6 +494,10 @@ static void run_screen(Screen screen)
             else
                 break;
         }
+        if (!running && drive.state != DISC_DRIVE_RUNNING && now_ms >= next_media_poll) {
+            screen.audio_cd_present = optical_audio_cd_present();
+            next_media_poll = now_ms + MEDIA_POLL_MS;
+        }
         if (!running && (pressed & INPUT_GAMEPAD_Y)) {
             if (drive_page || drive.state == DISC_DRIVE_NOT_REQUESTED)
                 (void)disc_drive_begin(now_ms);
@@ -493,16 +505,23 @@ static void run_screen(Screen screen)
             drive = disc_drive_poll(now_ms);
         }
         if (!running && (pressed & INPUT_GAMEPAD_LEFT_SHOULDER)) {
-            screen.spindle_profile = screen.spindle_profile == DS_SPINDLE_PROFILE_4 ? DS_SPINDLE_AUTO :
-                (DsSpindleProfile)(screen.spindle_profile + 1);
+            if (screen.audio_cd_present) {
+                if (screen.cd_profile == DS_SPINDLE_AUTO)
+                    screen.cd_profile = DS_SPINDLE_CD_PROFILE_1;
+                else if (screen.cd_profile == DS_SPINDLE_CD_PROFILE_1)
+                    screen.cd_profile = DS_SPINDLE_CD_PROFILE_2;
+                else
+                    screen.cd_profile = DS_SPINDLE_AUTO;
+            } else {
+                screen.dvd_profile = screen.dvd_profile == DS_SPINDLE_PROFILE_4 ? DS_SPINDLE_AUTO :
+                    (DsSpindleProfile)(screen.dvd_profile + 1);
+            }
         }
         const uint16_t start_buttons = INPUT_GAMEPAD_A | INPUT_GAMEPAD_X | INPUT_GAMEPAD_START;
         if (!running && drive.state != DISC_DRIVE_RUNNING && (pressed & start_buttons)) {
             const DsMode mode = pressed & INPUT_GAMEPAD_START ? DS_BENCHMARK :
                 (pressed & INPUT_GAMEPAD_X ? DS_FULL : DS_QUICK);
-            const DsSpindleProfile profile = mode == DS_BENCHMARK && screen.spindle_profile == DS_SPINDLE_AUTO
-                ? DS_SPINDLE_PROFILE_4 : screen.spindle_profile;
-            (void)ds_session_start(mode, &drive, profile);
+            (void)ds_session_start(mode, &drive, screen.dvd_profile, screen.cd_profile);
             if (mode == DS_BENCHMARK)
                 screen.graph = true;
             drive_page = false;

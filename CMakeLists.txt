@@ -12,7 +12,8 @@ if(CMAKE_CROSSCOMPILING)
 
     set(discscan_sources
         src/main.c src/session.c src/report.c src/scan.c src/optical.c src/xex_id.c src/drive.c
-        src/spindle_control.c src/spindle_policy.c src/report_path.c src/open_policy.c src/audio_cd.c src/audio_toc.c)
+        src/spindle_control.c src/spindle_policy.c src/report_path.c src/open_policy.c src/audio_cd.c src/audio_toc.c
+        src/audio_spindle.c)
     file(GLOB discscan_headers RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
     set(build_inputs CMakeLists.txt cmake/xsdk-app-local-log.patch ${discscan_sources} ${discscan_headers})

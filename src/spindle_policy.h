@@ -11,7 +11,20 @@ typedef enum {
     DS_SPINDLE_PROFILE_2,
     DS_SPINDLE_PROFILE_3,
     DS_SPINDLE_PROFILE_4,
+    DS_SPINDLE_CD_PROFILE_1 = 5,
+    DS_SPINDLE_CD_PROFILE_2 = 6,
 } DsSpindleProfile;
+
+typedef struct {
+    uint32_t current, maximum, fastest, desired;
+} DsCdSpindleSnapshot;
+
+typedef struct {
+    bool before_valid, applied_valid, restored_valid;
+    bool set_attempted, apply_check_attempted, restore_set_attempted, restore_check_attempted;
+    uint32_t set_status, apply_check_status, restore_set_status, restore_check_status;
+    DsCdSpindleSnapshot before, applied, restored;
+} DsCdSpindleReport;
 
 typedef enum {
     DS_SPINDLE_START_AUTO,
@@ -32,7 +45,7 @@ typedef DsSpindleReply (*DsSpindleRestoreFn)(void *context);
 
 typedef struct {
     DsSpindleSetFn set;
-    /* Restores a backend-verified default. The former drive state may be unknown. */
+    /* Restores the backend-verified setting, either saved or a defined default. */
     DsSpindleRestoreFn restore_default;
     void *context;
 } DsSpindleBackend;

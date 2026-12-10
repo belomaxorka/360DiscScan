@@ -14,12 +14,18 @@
 
 const char *ds_spindle_profile_name(DsSpindleProfile profile)
 {
+    if (profile == DS_SPINDLE_CD_PROFILE_2)
+        return "CD Profile 2";
     CHECK(profile == DS_SPINDLE_AUTO);
     return "Auto";
 }
 
 const char *ds_outcome_name(DsOutcome outcome)
 {
+    if (outcome == DS_COMPLETE)
+        return "complete";
+    if (outcome == DS_SPINDLE_ERROR)
+        return "spindle_error";
     CHECK(outcome == DS_PARTIAL_RETRY_BUDGET);
     return "retry_budget_exhausted";
 }
@@ -146,15 +152,20 @@ static void check_opens_csv(const char *path)
     CHECK(fclose(csv) == 0);
 }
 
-static void check_summary(const char *path)
+static void read_summary(const char *path, char *json, size_t capacity)
 {
     FILE *const file = fopen(path, "rb");
     CHECK(file);
-    char json[8192];
-    const size_t bytes = fread(json, 1, sizeof json - 1, file);
+    const size_t bytes = fread(json, 1, capacity - 1, file);
     CHECK(feof(file) && !ferror(file));
     json[bytes] = 0;
     CHECK(fclose(file) == 0);
+}
+
+static void check_summary(const char *path)
+{
+    char json[8192];
+    read_summary(path, json, sizeof json);
     CHECK(strstr(json, "\"status\": \"retry_budget_exhausted\""));
     CHECK(strstr(json, "\"coverage\": {\"planned_bytes\":4198400,\"read_bytes\":1052672,"
                        "\"unread_bytes\":4096,\"unchecked_bytes\":3141632}"));
@@ -171,6 +182,74 @@ static void check_summary(const char *path)
     CHECK(strstr(json, file_open));
     CHECK(strstr(json, "\"blocks_csv_rows\": 10"));
     CHECK(strstr(json, "\"opens_csv_rows\": 5"));
+}
+
+static void check_cd_profiles(void)
+{
+    char track_name[] = "Track 01";
+    OpticalFile track = {.path = track_name, .size = 64 * OPTICAL_AUDIO_SECTOR_BYTES};
+    const OpticalInventory inventory = {
+        .audio_cd = true, .complete = true, .files = &track, .count = 1, .total_bytes = track.size,
+    };
+    const uint32_t bytes = 32 * OPTICAL_AUDIO_SECTOR_BYTES;
+    DsSummary summary = {
+        .mode = DS_BENCHMARK, .outcome = DS_COMPLETE, .inventory = &inventory,
+        .max_request_bytes = bytes, .planned_bytes = 2 * bytes, .read_bytes = 2 * bytes,
+        .profiles = {
+            {.profile = DS_SPINDLE_AUTO, .planned_bytes = bytes, .read_bytes = bytes, .requests = 1, .io_us = 80000},
+            {.profile = DS_SPINDLE_CD_PROFILE_2, .planned_bytes = bytes, .read_bytes = bytes, .requests = 1, .io_us = 40000},
+        },
+        .spindle = {
+            .profile = DS_SPINDLE_CD_PROFILE_2, .start = DS_SPINDLE_START_APPLIED, .prepared = true,
+            .apply_attempted = true, .restore_attempted = true, .restore_ok = true,
+            .cd = {
+                .before_valid = true, .applied_valid = true, .restored_valid = true,
+                .set_attempted = true, .apply_check_attempted = true,
+                .restore_set_attempted = true, .restore_check_attempted = true,
+                .before = {.current = 1, .maximum = 1, .fastest = 2},
+                .applied = {.current = 2, .maximum = 2, .fastest = 2},
+                .restored = {.current = 1, .maximum = 1, .fastest = 2},
+            },
+        },
+    };
+    DsReport report = {0};
+    CHECK(ds_report_begin(&report));
+    char json[8192], path[DS_REPORT_PATH + 16];
+    CHECK(snprintf(path, sizeof path, "%s/summary.json", report.directory) > 0);
+    CHECK(ds_report_checkpoint(&report, &summary));
+    read_summary(path, json, sizeof json);
+    CHECK(strstr(json, "\"offset_basis\": \"track_bytes\""));
+    CHECK(strstr(json, "\"requested_profile\":2,\"name\":\"CD Profile 2\",\"preparation\":\"accepted\""));
+    CHECK(strstr(json, "\"restore_profile\":1,\"restore_ok\":true"));
+    CHECK(strstr(json, "\"profile_kind\":\"audio_cd\",\"cd\":{\"before\":{\"current\":1,\"maximum\":1,\"fastest\":2,\"desired\":0},"
+                       "\"applied\":{\"current\":2,\"maximum\":2,\"fastest\":2,\"desired\":0},"
+                       "\"restored\":{\"current\":1,\"maximum\":1,\"fastest\":2,\"desired\":0},"
+                       "\"apply_readback_status\":\"0x00000000\",\"restore_command_status\":\"0x00000000\","
+                       "\"restore_readback_status\":\"0x00000000\"}"));
+    CHECK(strstr(json, "\"spindle_profile\":0") && strstr(json, "\"spindle_profile\":2"));
+
+    summary.profiles[0] = (DsProfileStats){.planned_bytes = bytes};
+    summary.profiles[1] = (DsProfileStats){0};
+    summary.planned_bytes = bytes;
+    summary.read_bytes = 0;
+    summary.outcome = DS_SPINDLE_ERROR;
+    summary.spindle = (DsSpindleReport){
+        .start = DS_SPINDLE_START_RESTORE_BLOCKED, .prepared = true,
+        .prior_restore_blocked = true, .prior_restore_status = UINT32_C(0xc0000185),
+    };
+    CHECK(ds_report_checkpoint(&report, &summary));
+    read_summary(path, json, sizeof json);
+    CHECK(strstr(json, "\"preparation\":\"restore_blocked\""));
+    CHECK(strstr(json, "\"prior_restore_blocked\":true,\"prior_restore_status\":\"0xC0000185\""));
+    CHECK(strstr(json, "\"command_status\":null") && strstr(json, "\"restore_profile\":null"));
+    CHECK(strstr(json, "\"cd\":{\"before\":null,\"applied\":null,\"restored\":null,"
+                       "\"apply_readback_status\":null,\"restore_command_status\":null,\"restore_readback_status\":null}"));
+    CHECK(strstr(json, "\"spindle_profile\":0") && !strstr(json, "\"spindle_profile\":2"));
+
+    CHECK(ds_report_close(&report) && unlink(path) == 0);
+    CHECK(snprintf(path, sizeof path, "%s/blocks.csv", report.directory) > 0 && unlink(path) == 0);
+    CHECK(snprintf(path, sizeof path, "%s/opens.csv", report.directory) > 0 && unlink(path) == 0);
+    CHECK(rmdir(report.directory) == 0);
 }
 
 int main(void)
@@ -194,8 +273,10 @@ int main(void)
     CHECK(report.rows == 10 && report.open_rows == 5 && ds_report_close(&report));
     CHECK(!report.csv && !report.opens_csv);
     CHECK(unlink(csv_path) == 0 && unlink(opens_path) == 0 && unlink(summary_path) == 0);
-    CHECK(rmdir(report.directory) == 0 && rmdir("game:/Reports") == 0 && rmdir("game:") == 0);
+    CHECK(rmdir(report.directory) == 0);
+    check_cd_profiles();
+    CHECK(rmdir("game:/Reports") == 0 && rmdir("game:") == 0);
     CHECK(chdir("..") == 0 && rmdir(scratch) == 0);
-    puts("DiscScan report cases passed (retry budget, red/gray coverage, slow green, file-open telemetry).");
+    puts("DiscScan report cases passed (retry budget, red/gray coverage, slow green, file-open telemetry, CD profiles).");
     return EXIT_SUCCESS;
 }

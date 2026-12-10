@@ -18,7 +18,7 @@ bool ds_spindle_finish(DsSpindlePolicy *policy)
 DsSpindleStart ds_spindle_prepare(DsSpindlePolicy *policy, DsSpindleProfile profile,
                                   const DsSpindleBackend *backend)
 {
-    if ((unsigned)profile > DS_SPINDLE_PROFILE_4)
+    if ((unsigned)profile > DS_SPINDLE_CD_PROFILE_2)
         return DS_SPINDLE_START_INVALID;
 
     const bool restoring_previous = policy->restore_pending;

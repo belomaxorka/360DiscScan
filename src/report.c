@@ -256,12 +256,30 @@ static void write_drive(FILE *file, const DsSummary *summary)
     fputs("},\n", file);
 }
 
-static void write_spindle(FILE *file, const DsSpindleReport *spindle)
+static unsigned spindle_profile_code(DsSpindleProfile profile)
+{
+    switch (profile) {
+    case DS_SPINDLE_CD_PROFILE_1: return 1;
+    case DS_SPINDLE_CD_PROFILE_2: return 2;
+    default: return (unsigned)profile;
+    }
+}
+
+static void write_cd_snapshot(FILE *file, const DsCdSpindleSnapshot *snapshot, bool valid)
+{
+    if (valid)
+        fprintf(file, "{\"current\":%" PRIu32 ",\"maximum\":%" PRIu32 ",\"fastest\":%" PRIu32 ",\"desired\":%" PRIu32 "}",
+                snapshot->current, snapshot->maximum, snapshot->fastest, snapshot->desired);
+    else
+        fputs("null", file);
+}
+
+static void write_spindle(FILE *file, const DsSpindleReport *spindle, bool audio_cd)
 {
     static const char *const preparation[] = {
         "auto", "accepted", "unavailable", "set_failed", "restore_blocked", "invalid"
     };
-    fprintf(file, "  \"spindle\": {\"requested_profile\":%u,\"name\":", (unsigned)spindle->profile);
+    fprintf(file, "  \"spindle\": {\"requested_profile\":%u,\"name\":", spindle_profile_code(spindle->profile));
     json_string(file, ds_spindle_profile_name(spindle->profile));
     fputs(",\"preparation\":", file);
     json_string(file, spindle->prepared ? preparation[spindle->start] : "not_attempted");
@@ -269,13 +287,38 @@ static void write_spindle(FILE *file, const DsSpindleReport *spindle)
     fputs(",\"backend_status\":", file);
     status_hex(file, spindle->backend_failed ? &spindle->backend_status : NULL, true);
     fputs(",\"command_status\":", file);
-    status_hex(file, spindle->apply_attempted ? &spindle->apply_status : NULL, true);
+    if (audio_cd)
+        status_hex(file, spindle->cd.set_attempted ? &spindle->cd.set_status : NULL, true);
+    else
+        status_hex(file, spindle->apply_attempted ? &spindle->apply_status : NULL, true);
     fputs(",\"actual_spindle_rpm\":null,\"restore_profile\":", file);
-    fputs(spindle->restore_attempted ? "1" : "null", file);
+    if (spindle->restore_attempted && audio_cd && spindle->cd.before_valid)
+        fprintf(file, "%" PRIu32, spindle->cd.before.maximum);
+    else
+        fputs(spindle->restore_attempted && !audio_cd ? "1" : "null", file);
     fputs(",\"restore_ok\":", file);
     fputs(spindle->restore_attempted ? (spindle->restore_ok ? "true" : "false") : "null", file);
     fputs(",\"restore_status\":", file);
     status_hex(file, spindle->restore_attempted ? &spindle->restore_status : NULL, true);
+    if (spindle->prior_restore_blocked) {
+        fputs(",\"prior_restore_blocked\":true,\"prior_restore_status\":", file);
+        status_hex(file, &spindle->prior_restore_status, true);
+    }
+    if (audio_cd) {
+        fputs(",\"profile_kind\":\"audio_cd\",\"cd\":{\"before\":", file);
+        write_cd_snapshot(file, &spindle->cd.before, spindle->cd.before_valid);
+        fputs(",\"applied\":", file);
+        write_cd_snapshot(file, &spindle->cd.applied, spindle->cd.applied_valid);
+        fputs(",\"restored\":", file);
+        write_cd_snapshot(file, &spindle->cd.restored, spindle->cd.restored_valid);
+        fputs(",\"apply_readback_status\":", file);
+        status_hex(file, spindle->cd.apply_check_attempted ? &spindle->cd.apply_check_status : NULL, true);
+        fputs(",\"restore_command_status\":", file);
+        status_hex(file, spindle->cd.restore_set_attempted ? &spindle->cd.restore_set_status : NULL, true);
+        fputs(",\"restore_readback_status\":", file);
+        status_hex(file, spindle->cd.restore_check_attempted ? &spindle->cd.restore_check_status : NULL, true);
+        fputc('}', file);
+    }
     fputs("},\n", file);
 }
 
@@ -305,7 +348,7 @@ bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
     if (audio_cd)
         write_audio_cd(file, summary->inventory);
     write_drive(file, summary);
-    write_spindle(file, &summary->spindle);
+    write_spindle(file, &summary->spindle, audio_cd);
     fprintf(file, "  \"coverage\": {\"planned_bytes\":%" PRIu64 ",\"read_bytes\":%" PRIu64
             ",\"unread_bytes\":%" PRIu64 ",\"unchecked_bytes\":%" PRIu64 "},\n",
             summary->planned_bytes, summary->read_bytes, summary->unread_bytes,
@@ -338,14 +381,14 @@ bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
             (unsigned)DS_EXTRA_ATTEMPTS, (unsigned)DS_SUBDIVISION_EXTRA_ATTEMPTS);
     if (summary->mode == DS_BENCHMARK) {
         fputs("  \"benchmark_profiles\": [\n", file);
-        const size_t profile_count = audio_cd ? 1 : DS_PROFILE_COUNT;
+        const size_t profile_count = audio_cd && summary->profiles[1].profile == DS_SPINDLE_AUTO ? 1 : DS_PROFILE_COUNT;
         for (size_t i = 0; i < profile_count; ++i) {
             const DsProfileStats *profile = &summary->profiles[i];
             const double bps = profile->io_us ? (double)profile->read_bytes * 1e6 / profile->io_us : 0;
             fprintf(file, "    {\"spindle_profile\":%u,\"max_request_bytes\":%" PRIu32 ",\"planned_bytes\":%" PRIu64
                     ",\"read_bytes\":%" PRIu64 ",\"native_requests\":%" PRIu64
                     ",\"total_io_us\":%" PRIu64 ",\"read_bytes_per_io_second\":%.0f}%s\n",
-                    i ? (unsigned)summary->spindle.profile : 0u, summary->max_request_bytes,
+                    spindle_profile_code(profile->profile), summary->max_request_bytes,
                     profile->planned_bytes, profile->read_bytes, profile->requests,
                     profile->io_us, bps, i + 1 == profile_count ? "" : ",");
         }
