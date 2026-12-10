@@ -2,9 +2,14 @@
 
 ## Unreleased
 
+## 1.0.1
+
+- Scan Audio CD tracks sector by sector and record track boundaries in the reports.
+- Select Auto, CD Profile 1, or CD Profile 2 for Audio CD. Benchmark the same range in Auto and the selected profile, then restore the original drive profile.
 - Limit cumulative file-open time before another attempt and show the file being opened and the number of consecutive failures.
 - Record individual open attempts and their status in `opens.csv`. Keep the ranges of inaccessible files unchecked.
 - Separate the map legend from the first row of blocks, including in the compact layout.
+- Include the changelog and both README files in the release ZIP.
 
 ## 1.0.0
 

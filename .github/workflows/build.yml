@@ -123,8 +123,8 @@ jobs:
           (
             cd dist
             sha256sum --check SHA256SUMS
-            cp ../LICENSE LICENSE
-            python3 -m zipfile -c "$archive" 360DiskScan.xex LICENSE
+            cp ../LICENSE ../CHANGELOG.md ../README.md ../README.ru.md .
+            python3 -m zipfile -c "$archive" 360DiskScan.xex LICENSE CHANGELOG.md README.md README.ru.md
             sha256sum "$archive" 360DiskScan.xex > SHA256SUMS
           )
 

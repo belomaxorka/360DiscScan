@@ -65,14 +65,6 @@ Each scan saves `summary.json`, `blocks.csv`, and `opens.csv` in a `Reports` sub
 
 Audio CD reports identify the scope as `audio_cd_tracks`. The CSV offsets are relative to each track in bytes. `summary.json` records the starting LBA and sector count of each track.
 
-## Tests on Xbox 360
-
-- **Retail GTA V Install Disc.** A complete file scan on an RGH console running Aurora read **8,487,269,831 bytes across 158 files** with no application retries or unread bytes. In a separate comparison, 32 MiB windows in the same file averaged **2.14 MiB/s in Auto** and **5.06 MiB/s in Full**, with 32 requests and no retries per window. The subsequent Quiet request succeeded. Another run found less than 1% throughput difference between 1, 4, and 8 MiB requests in Auto.
-- **Scratched DVD.** Two targeted v0.1.2 tests in Fast mode read four 1 MiB ranges. Two were green, and two turned yellow after one retry. All four ranges were recovered. Host tests cover a confirmed unread remainder and expiry of the retry budget. A cancelled Full run on Xbox saved a partial report and recorded a successful return to Quiet.
-- **Audio CD.** A full Auto run read all **200,442 audio sectors across 14 tracks** with no application retries, unread sectors, or unchecked sectors. The run took 9 minutes 24 seconds and averaged 817 KiB/s. The reported track starts and lengths match the block coverage in the CSV.
-- **Audio CD profiles.** On one Xbox 360, reads with profile settings 1 → 2 → 1 measured **0.94 → 1.96 → 0.94 MiB/s**, with the original setting restored. Throughput depends on the drive and disc.
-- **Scope.** The v0.1.2 screenshots above were captured on Xbox 360 at 720p. Launch from internal storage through Aurora was verified. USB launch and physical layer boundaries remain unverified.
-
 ## Building
 
 Build on Debian 13 or Debian in WSL2. The project uses a pinned version of xsdk with GCC 15.3.0, binutils 2.47, and newlib 4.6.0.20260123. [xsdk source](https://github.com/xenosworks/xsdk/tree/9e6de98f6b5d737bce0fecd2864edae94bdd2637)
