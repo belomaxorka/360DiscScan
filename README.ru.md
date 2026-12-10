@@ -10,7 +10,7 @@ DiscScan читает файлы, доступные через `Dvd:\`, рис�
 | --- | --- |
 | ![Карта с 64 проверенными блоками](.github/screenshots/block-map.png) | ![Скорость чтения при сравнении Auto и Full](.github/screenshots/throughput.png) |
 
-360DiscScan v0.1.2 на Xbox 360 после 64-МиБ сравнения Auto и Full.
+360DiscScan v0.1.2 на Xbox 360 после 64-МиБ сравнения Auto и Full. Разрешение снимков 1280 × 720.
 
 ## Запуск
 

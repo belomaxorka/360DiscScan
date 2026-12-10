@@ -37,7 +37,9 @@ Probe build `a19578f62761` opened the optical device and matched three 2,048-byt
 
 ## README screenshots
 
-Capture build `47af93aae872` (v0.1.2) ran from Aurora at 640 × 480. The DVD reported title ID `5454087D` and media ID `32400DC0`. The comparison read both 32 MiB windows without unread or unchecked bytes. The Full request and subsequent return to Quiet both returned `0x00000000`.
+Capture build `47af93aae872` (v0.1.2) ran from Aurora on a second Xbox 360 and rendered the README screenshots at 1280 × 720. The GTA V Install Disc reported title ID `545408A7` and media ID `0C48794E`. The comparison read both 32 MiB windows without unread or unchecked bytes. The Full request and subsequent return to Quiet both returned `0x00000000`.
+
+The same build was also checked at 640 × 480 on the first console with title ID `5454087D` and media ID `32400DC0`.
 
 ## Targeted reads on a scratched DVD
 
