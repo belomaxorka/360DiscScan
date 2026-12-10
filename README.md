@@ -19,11 +19,11 @@ DiscScan reads files available through `Dvd:\`, maps the results, and measures h
 
 ## Install
 
-1. Download `default.xex` from [Releases](https://github.com/belomaxorka/360DiscScan/releases).
+1. Download `360DiskScan.xex` from [Releases](https://github.com/belomaxorka/360DiscScan/releases).
 2. Put the file in its own folder on a USB drive that Aurora can see. Leave it there for USB launch or use Aurora’s file manager to copy the folder to the console, for example to `Hdd1:\Apps\DiscScan\`. An FTP client is another way to copy the file to the HDD.
-3. Insert the DVD. In Aurora, open **Back → File Manager**, select `default.xex` in the folder you chose, and press **A**.
+3. Insert the DVD. In Aurora, open **Back → File Manager**, select `360DiskScan.xex` in the folder you chose, and press **A**.
 
-DiscScan requires an Xbox 360 that can run homebrew. The application folder must be writable to save reports. [Hardware results](docs/hardware-tests.md)
+DiscScan requires an Xbox 360 that can run homebrew. The application folder must be writable to save reports.
 
 | Button | Action |
 | --- | --- |
@@ -53,9 +53,13 @@ A block has a 30-second budget for time spent in read requests. The current requ
 
 **Auto** leaves the spindle profile under system control. A fixed profile is requested through XAM before reading. DiscScan requests **Quiet** after a fixed-profile run, including cancellation. The report records both command results. The fixed profile has the same 1 MiB request limit as Auto. [XAM export table](https://github.com/xenia-project/xenia/blob/master/src/xenia/kernel/xam/xam_table.inc) · [Omni360 drive control](https://github.com/JustGillin/omni360/blob/25363d32bd1cb18421f3ed6cc7652aba858e4f4a/src/DiscWorker.cpp#L30-L76)
 
-On one retail **GTA V Install Disc**, 32 MiB windows in the same file averaged **2.14 MiB/s in Auto** and **5.06 MiB/s in Full**, with 32 read requests per window. Both windows were fully readable. A separate comparison found less than 1% difference in throughput between requests of 1, 4, and 8 MiB. [Measurement notes](docs/hardware-tests.md)
-
 Each scan saves a `summary.json` and `blocks.csv` in its own `Reports` subfolder beside the XEX. The screen shows the location using the launch path when available. **Checked** includes read and confirmed unread bytes. **Read** shows the read and planned amounts in B, KiB, or MiB. **Unread** shows confirmed unread bytes as an amount and as a share of the planned pass. In Quick, `inventory.bytes` counts the size of the listed files and `coverage.planned_bytes` counts only the sample ranges.
+
+## Tests on Xbox 360
+
+- **Retail GTA V Install Disc.** A complete file scan on an RGH console running Aurora read **8,487,269,831 bytes across 158 files** with no application retries or unread bytes. In a separate comparison, 32 MiB windows in the same file averaged **2.14 MiB/s in Auto** and **5.06 MiB/s in Full**, with 32 requests and no retries per window. The subsequent Quiet request succeeded. Another run found less than 1% throughput difference between 1, 4, and 8 MiB requests in Auto.
+- **Scratched DVD.** Two targeted v0.1.2 tests in Fast mode read four 1 MiB ranges. Two were green, and two turned yellow after one retry. All four ranges were recovered. Host tests cover a confirmed unread remainder and expiry of the retry budget. A cancelled Full run on Xbox saved a partial report and recorded a successful return to Quiet.
+- **Scope.** The v0.1.2 screenshots above were captured on Xbox 360 at 720p. Launch from internal storage through Aurora was verified. USB launch and physical layer boundaries remain unverified.
 
 ## Building
 
@@ -84,7 +88,7 @@ make -C "$sdk" -j"$(nproc)" build/libxsdk.a TOOLCHAIN="$deps/xsdk-gcc/bin/powerp
 cmake -S . -B build/xbox -G Ninja -DCMAKE_TOOLCHAIN_FILE="$sdk/cmake/xsdk.cmake" \
   -DXSDK_TOOLCHAIN="$deps/xsdk-gcc" -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build/xbox
-sha256sum build/xbox/default.xex
+sha256sum build/xbox/360DiskScan.xex
 ```
 
 Use `WORK=/tmp/xsdk-gcc-work` to match the newlib source paths in the GitHub Actions build. The PC tests run with a native C compiler:
@@ -97,4 +101,4 @@ ctest --test-dir build/host --output-on-failure
 
 ## Credits and license
 
-360DiscScan is distributed under the MIT license. Drive identification uses code from 360Health, credited in the project license. Thanks to xsdk, Omni360, cOz’s xkelib, and Xenia for their public code and documentation. [MIT license](LICENSE) · [360Health](https://github.com/belomaxorka/360Health/tree/60439f2460d64b1de4c2f178c3d11837f24a38b9) · [xsdk license](LICENSE-xsdk.txt) · [xsdk third-party notices](THIRD_PARTY_NOTICES-xsdk.md)
+360DiscScan is distributed under the MIT license. Drive identification uses code from 360Health. `LICENSE` includes the notices for 360Health, xsdk, and linked third-party code. Thanks to xsdk, Omni360, cOz’s xkelib, and Xenia for their public code and documentation. [License and notices](LICENSE) · [360Health](https://github.com/belomaxorka/360Health/tree/60439f2460d64b1de4c2f178c3d11837f24a38b9)

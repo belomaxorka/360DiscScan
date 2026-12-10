@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.0
+
+- Publish the stable Aurora application as `360DiskScan.xex`, with the executable and its license at the root of the ZIP.
+
 ## 0.1.2
 
 - Show unread bytes as a share of the planned pass and use bytes or KiB for small unread amounts.

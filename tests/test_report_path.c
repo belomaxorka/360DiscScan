@@ -19,8 +19,8 @@ static void check_launch_paths(void)
         const char *image;
         const char *expected;
     } cases[] = {
-        {"\\Device\\Harddisk0\\Partition1\\Apps\\DiscScan\\Gallery\\default.xex",
-         "Hdd1:\\Apps\\DiscScan\\Gallery\\Reports\\R6D5E4F08000"},
+        {"\\Device\\Harddisk0\\Partition1\\Apps\\DiscScan\\360DiskScan.xex",
+         "Hdd1:\\Apps\\DiscScan\\Reports\\R6D5E4F08000"},
         {"/device/harddisk0/PARTITION1/default.XEX", "Hdd1:\\Reports\\R6D5E4F08000"},
         {"\\Device\\Mass0\\Disc Scan\\default.xex", "Usb0:\\Disc Scan\\Reports\\R6D5E4F08000"},
         {"\\Device\\Mass1\\Apps\\default.xex", "\\Device\\Mass1\\Apps\\Reports\\R6D5E4F08000"},

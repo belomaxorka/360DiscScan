@@ -44,14 +44,14 @@ jobs:
       - name: Confirm the tag matches the XEX version
         if: github.ref_type == 'tag'
         run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::Release tags must use vMAJOR.MINOR.PATCH."
             exit 1
           fi
           expected="${GITHUB_REF_NAME#v}"
           version=$(sed -nE 's/^[[:space:]]*project\(DiscScan[[:space:]]+VERSION[[:space:]]+([0-9.]+)[[:space:]].*/\1/p' CMakeLists.txt)
           if [[ "$version" != "$expected" ]]; then
-            echo "::error file=CMakeLists.txt::default VERSION must be $expected for this tag (found '$version')."
+            echo "::error file=CMakeLists.txt::DiscScan VERSION must be $expected for this tag (found '$version')."
             exit 1
           fi
       - name: Check out pinned xsdk
@@ -88,9 +88,9 @@ jobs:
           cmake --build build/xbox
 
           mkdir dist
-          install -m 0644 build/xbox/default.xex dist/
+          install -m 0644 build/xbox/360DiskScan.xex dist/
           cd dist
-          sha256sum default.xex > SHA256SUMS
+          sha256sum 360DiskScan.xex > SHA256SUMS
       - name: Upload XEX artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -99,7 +99,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish prerelease
+    name: Publish release
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     needs: [tests, build]
     runs-on: ubuntu-24.04
@@ -117,21 +117,16 @@ jobs:
         with:
           name: 360DiscScan-xex
           path: dist
-      - name: Package the prerelease
+      - name: Package the release
         run: |
-          (cd dist && sha256sum --check SHA256SUMS)
-          package="$RUNNER_TEMP/package"
-          mkdir -p "$package/360DiscScan/docs"
-          cp dist/default.xex README.md README.ru.md CHANGELOG.md \
-            LICENSE LICENSE-xsdk.txt THIRD_PARTY_NOTICES-xsdk.md "$package/360DiscScan/"
-          cp docs/hardware-tests.md "$package/360DiscScan/docs/"
-          if [[ -d .github/screenshots ]]; then
-            mkdir -p "$package/360DiscScan/.github"
-            cp -R .github/screenshots "$package/360DiscScan/.github/"
-          fi
           archive="360DiscScan-$GITHUB_REF_NAME.zip"
-          (cd "$package" && python3 -m zipfile -c "$GITHUB_WORKSPACE/dist/$archive" 360DiscScan)
-          (cd dist && sha256sum "$archive" default.xex > SHA256SUMS)
+          (
+            cd dist
+            sha256sum --check SHA256SUMS
+            cp ../LICENSE LICENSE
+            python3 -m zipfile -c "$archive" 360DiskScan.xex LICENSE
+            sha256sum "$archive" 360DiskScan.xex > SHA256SUMS
+          )
 
           awk -v version="${GITHUB_REF_NAME#v}" '
             /^## / {
@@ -151,8 +146,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          assets=(dist/"360DiscScan-$GITHUB_REF_NAME.zip" dist/default.xex
-            dist/SHA256SUMS LICENSE LICENSE-xsdk.txt THIRD_PARTY_NOTICES-xsdk.md)
+          assets=(dist/"360DiscScan-$GITHUB_REF_NAME.zip" dist/360DiskScan.xex
+            dist/SHA256SUMS dist/LICENSE)
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null); then
             if [[ "$draft" == false ]]; then
               echo "$GITHUB_REF_NAME is already published."
@@ -162,6 +157,6 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag \
               --title "360DiscScan $GITHUB_REF_NAME" --notes-file dist/release-notes.md \
-              --draft --prerelease
+              --draft
           fi
-          gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease
+          gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false --latest
