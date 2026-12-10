@@ -1,0 +1,285 @@
+#include "report.h"
+
+#include <errno.h>
+#include <inttypes.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef DS_BUILD_ID
+#define DS_BUILD_ID "local"
+#endif
+
+#define REPORTS "game:/Reports"
+
+static void json_string(FILE *file, const char *text)
+{
+    fputc('"', file);
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        if (*p == '"' || *p == '\\')
+            fputc('\\', file);
+        if (*p < 0x20 || *p >= 0x7f)
+            fprintf(file, "\\u%04x", (unsigned)*p);
+        else
+            fputc(*p, file);
+    }
+    fputc('"', file);
+}
+
+static void json_nonempty(FILE *file, const char *text)
+{
+    if (*text)
+        json_string(file, text);
+    else
+        fputs("null", file);
+}
+
+static void status_hex(FILE *file, const uint32_t *status, bool json)
+{
+    if (status)
+        fprintf(file, json ? "\"0x%08" PRIX32 "\"" : "0x%08" PRIX32, *status);
+    else if (json)
+        fputs("null", file);
+}
+
+static const char *tile_name(DsBlockState state)
+{
+    static const char *const names[] = { "gray", "green", "yellow", "red" };
+    return names[state];
+}
+
+static FILE *csv_row(DsReport *report, const char *kind, const char *path)
+{
+    FILE *file = report->csv;
+    if (!file || report->error)
+        return NULL;
+    fprintf(file, "%s,\"", kind);
+    for (const char *p = path; *p; ++p) {
+        if (*p == '"')
+            fputc('"', file);
+        fputc((unsigned char)*p, file);
+    }
+    fputs("\",", file);
+    report->rows++;
+    return file;
+}
+
+static bool flush_file(FILE *file)
+{
+    return !ferror(file) && fflush(file) == 0 && fsync(fileno(file)) == 0;
+}
+
+bool ds_report_begin(DsReport *report)
+{
+    if (mkdir(REPORTS, 0777) != 0 && errno != EEXIST) {
+        report->error = errno;
+        return false;
+    }
+    const uint32_t stamp = (uint32_t)time(NULL);
+    for (unsigned index = 0; index < 1000; ++index) {
+        snprintf(report->directory, sizeof report->directory, REPORTS "/R%08" PRIX32 "%03u", stamp, index);
+        if (mkdir(report->directory, 0777) == 0) {
+            char path[DS_REPORT_PATH + 16];
+            snprintf(path, sizeof path, "%s/blocks.csv", report->directory);
+            report->csv = fopen(path, "wb");
+            if (!report->csv) {
+                report->error = errno;
+                return false;
+            }
+            fputs("kind,path,offset,length,state,bytes_read,unread_bytes,unchecked_bytes,attempts,retries,latency_us,"
+                  "ntstatus,first_failure_ntstatus,open_ntstatus,crc32,spindle_profile\r\n", report->csv);
+            return true;
+        }
+        if (errno != EEXIST)
+            break;
+    }
+    report->error = errno;
+    report->directory[0] = 0;
+    return false;
+}
+
+void ds_report_file(DsReport *report, const OpticalFile *entry)
+{
+    FILE *file = csv_row(report, "file", entry->path);
+    if (file)
+        fprintf(file, ",%" PRIu64 ",,,,,,,,,,,,\r\n", entry->size);
+}
+
+void ds_report_tile(DsReport *report, const char *path, const DsTile *tile, const uint32_t *crc32)
+{
+    FILE *file = csv_row(report, "block", path);
+    if (!file)
+        return;
+    const DsBlockResult *result = &tile->result;
+    fprintf(file, "%" PRIu64 ",%" PRIu32 ",%s,%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32
+            ",%" PRIu64 ",", tile->offset, tile->length, tile_name(result->state), result->read_bytes,
+            result->unread_bytes, result->unchecked_bytes, result->attempts, result->retry_calls, result->latency_us);
+    status_hex(file, result->attempts ? &result->last_status : NULL, false);
+    fputc(',', file);
+    status_hex(file, result->had_failure ? &result->first_failure_status : NULL, false);
+    fputc(',', file);
+    status_hex(file, tile->open_failed ? &tile->open_status : NULL, false);
+    fputc(',', file);
+    if (crc32)
+        fprintf(file, "%08" PRIX32, *crc32);
+    fprintf(file, ",%s\r\n", ds_spindle_profile_name(tile->profile));
+}
+
+void ds_report_gap(DsReport *report, const char *path, uint64_t offset, uint64_t length,
+                   DsBlockState state, const uint32_t *status)
+{
+    FILE *file = csv_row(report, "gap", path);
+    if (!file)
+        return;
+    fprintf(file, "%" PRIu64 ",%" PRIu64 ",%s,0,%" PRIu64 ",%" PRIu64 ",,,,", offset, length,
+            tile_name(state), state == DS_RED ? length : 0, state == DS_GRAY ? length : 0);
+    status_hex(file, status, false);
+    fputs(",,,,\r\n", file);
+}
+
+static void write_inventory(FILE *file, const OpticalInventory *inventory)
+{
+    fprintf(file, "  \"inventory\": {\"scope\":\"accessible files under Dvd:\\\\\",\"complete\":%s,"
+            "\"files\":%zu,\"bytes\":%" PRIu64 ",\"errors\":%zu,\"status\":",
+            inventory && inventory->complete ? "true" : "false", inventory ? inventory->count : 0,
+            inventory ? inventory->total_bytes : 0, inventory ? inventory->errors : 0);
+    status_hex(file, inventory && inventory->has_status ? &inventory->status : NULL, true);
+    fputs(",\"error_path\":", file);
+    json_nonempty(file, inventory ? inventory->error_path : "");
+    fputs(",\"error\":", file);
+    json_nonempty(file, inventory && inventory->error ? inventory->error : "");
+    fputs("},\n", file);
+}
+
+static void write_disc(FILE *file, const DsSummary *summary)
+{
+    fputs("  \"disc\": {\"xex_path\":", file);
+    json_string(file, OPTICAL_ROOT "default.xex");
+    fputs(",\"execution_id_status\":", file);
+    json_string(file, summary->execution_attempted ? xex_id_status_name(summary->execution_status) : "not_attempted");
+    fputs(",\"execution_id_io_status\":", file);
+    status_hex(file, summary->execution_attempted ? &summary->execution_io_status : NULL, true);
+    const XexExecutionId *id = &summary->execution_id;
+    if (summary->execution_attempted && summary->execution_status == XEX_ID_FOUND) {
+        fprintf(file, ",\"title_id\":\"%08" PRIX32 "\",\"media_id\":\"%08" PRIX32 "\","
+                "\"disc_number\":%u,\"disc_count\":%u", id->title_id, id->media_id,
+                (unsigned)id->disc_number, (unsigned)id->disc_count);
+    } else {
+        fputs(",\"title_id\":null,\"media_id\":null,\"disc_number\":null,\"disc_count\":null", file);
+    }
+    fputs(",\"physical_layers\":null,\"layer_break\":null},\n", file);
+}
+
+static void write_drive(FILE *file, const DsSummary *summary)
+{
+    const DiscDriveInfo *drive = &summary->drive;
+    fputs("  \"drive\": {\"query\":\"ATA IDENTIFY PACKET DEVICE\",\"state\":", file);
+    json_string(file, disc_drive_state_name(drive->state));
+    fputs(",\"source\":", file);
+    json_nonempty(file, drive->source);
+    fputs(",\"detail\":", file);
+    json_nonempty(file, drive->detail);
+    fputs(",\"model\":", file);
+    json_nonempty(file, drive->model);
+    fputs(",\"reported_firmware\":", file);
+    json_nonempty(file, drive->firmware);
+    fputs(",\"ntstatus\":", file);
+    status_hex(file, drive->has_ntstatus ? &drive->ntstatus : NULL, true);
+    if (drive->has_ata_status)
+        fprintf(file, ",\"ata_status\":\"0x%02X\",\"ata_error\":\"0x%02X\"", drive->ata_status, drive->ata_error);
+    fputs("},\n", file);
+}
+
+static void write_spindle(FILE *file, const DsSpindleReport *spindle)
+{
+    static const char *const preparation[] = {
+        "auto", "accepted", "unavailable", "set_failed", "restore_blocked", "invalid"
+    };
+    fprintf(file, "  \"spindle\": {\"requested_profile\":%u,\"name\":", (unsigned)spindle->profile);
+    json_string(file, ds_spindle_profile_name(spindle->profile));
+    fputs(",\"preparation\":", file);
+    json_string(file, spindle->prepared ? preparation[spindle->start] : "not_attempted");
+    fprintf(file, ",\"backend_busy\":%s", spindle->backend_busy ? "true" : "false");
+    fputs(",\"backend_status\":", file);
+    status_hex(file, spindle->backend_failed ? &spindle->backend_status : NULL, true);
+    fputs(",\"command_status\":", file);
+    status_hex(file, spindle->apply_attempted ? &spindle->apply_status : NULL, true);
+    fputs(",\"actual_spindle_rpm\":null,\"restore_profile\":", file);
+    fputs(spindle->restore_attempted ? "1" : "null", file);
+    fputs(",\"restore_ok\":", file);
+    fputs(spindle->restore_attempted ? (spindle->restore_ok ? "true" : "false") : "null", file);
+    fputs(",\"restore_status\":", file);
+    status_hex(file, spindle->restore_attempted ? &spindle->restore_status : NULL, true);
+    fputs("},\n", file);
+}
+
+bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
+{
+    if (report->error)
+        return false;
+    if (!flush_file(report->csv)) {
+        report->error = errno ? errno : EIO;
+        return false;
+    }
+    char temporary[DS_REPORT_PATH + 16], path[DS_REPORT_PATH + 16];
+    snprintf(temporary, sizeof temporary, "%s/summary.tmp", report->directory);
+    snprintf(path, sizeof path, "%s/summary.json", report->directory);
+    FILE *file = fopen(temporary, "wb");
+    if (!file) {
+        report->error = errno;
+        return false;
+    }
+    static const char *const modes[] = { "quick", "full", "benchmark" };
+    fprintf(file, "{\n  \"schema\": 1,\n  \"app\": \"DiscScan\",\n  \"build\": \"%s\",\n  \"mode\": \"%s\",\n"
+            "  \"status\": \"%s\",\n  \"offset_basis\": \"file_bytes\",\n", DS_BUILD_ID,
+            modes[summary->mode], ds_outcome_name(summary->outcome));
+    write_inventory(file, summary->inventory);
+    write_disc(file, summary);
+    write_drive(file, summary);
+    write_spindle(file, &summary->spindle);
+    fprintf(file, "  \"coverage\": {\"planned_bytes\":%" PRIu64 ",\"read_bytes\":%" PRIu64
+            ",\"unread_bytes\":%" PRIu64 ",\"unchecked_bytes\":%" PRIu64 "},\n",
+            summary->planned_bytes, summary->read_bytes, summary->unread_bytes,
+            summary->planned_bytes - summary->read_bytes - summary->unread_bytes);
+    fprintf(file, "  \"blocks\": {\"green\":%" PRIu32 ",\"yellow\":%" PRIu32 ",\"red\":%" PRIu32
+            ",\"gray\":%" PRIu32 "},\n", summary->green, summary->yellow, summary->red, summary->gray);
+    fprintf(file, "  \"reads\": {\"requests\":%" PRIu64 ",\"application_retries\":%" PRIu64
+            ",\"total_latency_us\":%" PRIu64 "},\n", summary->attempts, summary->retries, summary->io_us);
+    const double average_bps = summary->elapsed_us ? (double)summary->read_bytes * 1e6 / summary->elapsed_us : 0;
+    fprintf(file, "  \"speed\": {\"elapsed_us\":%" PRIu64 ",\"average_bytes_per_second\":%.0f,"
+            "\"peak_sample_bytes_per_second\":%" PRIu32 "},\n", summary->elapsed_us, average_bps, summary->peak_bps);
+    fprintf(file, "  \"policy\": {\"block_bytes\":%u,\"max_request_bytes\":%" PRIu32 ",\"refine_bytes\":[%u,%u],"
+            "\"extra_attempts\":%u,\"refinement_extra_attempts\":%u},\n", (unsigned)DS_BLOCK_SIZE, summary->max_request_bytes,
+            (unsigned)DS_MIDDLE_SIZE, (unsigned)DS_MIN_SIZE, (unsigned)DS_EXTRA_ATTEMPTS,
+            (unsigned)DS_SUBDIVISION_EXTRA_ATTEMPTS);
+    if (summary->mode == DS_BENCHMARK) {
+        fputs("  \"benchmark_profiles\": [\n", file);
+        for (size_t i = 0; i < DS_PROFILE_COUNT; ++i) {
+            const DsProfileStats *profile = &summary->profiles[i];
+            const double bps = profile->io_us ? (double)profile->read_bytes * 1e6 / profile->io_us : 0;
+            fprintf(file, "    {\"spindle_profile\":%u,\"max_request_bytes\":%" PRIu32 ",\"planned_bytes\":%" PRIu64
+                    ",\"read_bytes\":%" PRIu64 ",\"native_requests\":%" PRIu64
+                    ",\"total_io_us\":%" PRIu64 ",\"read_bytes_per_io_second\":%.0f}%s\n",
+                    i ? (unsigned)summary->spindle.profile : 0u, summary->max_request_bytes,
+                    profile->planned_bytes, profile->read_bytes, profile->requests,
+                    profile->io_us, bps, i + 1 == DS_PROFILE_COUNT ? "" : ",");
+        }
+        fputs("  ],\n", file);
+    }
+    fprintf(file, "  \"blocks_csv_rows\": %" PRIu64 "\n}\n", report->rows);
+    if (!flush_file(file))
+        report->error = errno ? errno : EIO;
+    if (fclose(file) != 0 && !report->error)
+        report->error = errno;
+    if (!report->error && rename(temporary, path) != 0)
+        report->error = errno;
+    return report->error == 0;
+}
+
+bool ds_report_close(DsReport *report)
+{
+    if (report->csv && fclose(report->csv) != 0 && !report->error)
+        report->error = errno;
+    report->csv = NULL;
+    return report->error == 0;
+}

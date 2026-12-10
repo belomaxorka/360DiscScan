@@ -1,0 +1,43 @@
+#ifndef DISCSCAN_REPORT_H
+#define DISCSCAN_REPORT_H
+
+#include <stdio.h>
+
+#include "optical.h"
+#include "session.h"
+
+typedef struct {
+    uint64_t planned_bytes, read_bytes, requests, io_us;
+} DsProfileStats;
+
+typedef struct {
+    FILE *csv;
+    char directory[DS_REPORT_PATH];
+    uint64_t rows;
+    int error;
+} DsReport;
+
+typedef struct {
+    DsMode mode;
+    DsOutcome outcome;
+    const OpticalInventory *inventory;
+    DiscDriveInfo drive;
+    DsSpindleReport spindle;
+    XexExecutionId execution_id;
+    XexIdStatus execution_status;
+    uint32_t execution_io_status;
+    bool execution_attempted;
+    uint64_t planned_bytes, read_bytes, unread_bytes, attempts, retries, io_us, elapsed_us;
+    uint32_t peak_bps, green, yellow, red, gray, total_cells, max_request_bytes;
+    DsProfileStats profiles[DS_PROFILE_COUNT];
+} DsSummary;
+
+bool ds_report_begin(DsReport *report);
+void ds_report_file(DsReport *report, const OpticalFile *file);
+void ds_report_tile(DsReport *report, const char *path, const DsTile *tile, const uint32_t *crc32);
+void ds_report_gap(DsReport *report, const char *path, uint64_t offset, uint64_t length,
+                   DsBlockState state, const uint32_t *status);
+bool ds_report_checkpoint(DsReport *report, const DsSummary *summary);
+bool ds_report_close(DsReport *report);
+
+#endif

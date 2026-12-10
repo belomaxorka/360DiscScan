@@ -1,0 +1,11 @@
+/build/
+/build-*/
+/dist/
+/reports/
+/Reports/
+*.elf
+*.xex
+*.log
+__pycache__/
+.venv/
+Thumbs.db

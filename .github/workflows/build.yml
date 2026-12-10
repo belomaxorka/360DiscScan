@@ -1,0 +1,162 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Host tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run C tests
+        run: |
+          cmake -S . -B build/host -G Ninja
+          cmake --build build/host
+          ctest --test-dir build/host --output-on-failure
+      - name: Run FTP tool tests
+        run: python3 -B -m unittest discover -s tests -p 'test_*.py'
+
+  build:
+    name: Build Xbox 360 XEX files
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev \
+            curl ca-certificates xz-utils patch python3 cmake ninja-build git zstd
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Confirm the tag matches both XEX versions
+        if: github.ref_type == 'tag'
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must use vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          expected="${GITHUB_REF_NAME#v}.0"
+          for target in default raw_probe; do
+            version=$(sed -nE "s/^[[:space:]]*xsdk_add_xex\(${target}[[:space:]].*[[:space:]]VERSION[[:space:]]+([0-9.]+)[[:space:]]*\).*/\1/p" CMakeLists.txt)
+            if [[ "$version" != "$expected" ]]; then
+              echo "::error file=CMakeLists.txt::$target VERSION must be $expected for this tag (found '$version')."
+              exit 1
+            fi
+          done
+      - name: Check out pinned xsdk
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: xenosworks/xsdk
+          ref: 9e6de98f6b5d737bce0fecd2864edae94bdd2637
+          path: xsdk
+          persist-credentials: false
+      - name: Cache the cross compiler
+        id: compiler
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: xsdk-gcc
+          key: ${{ runner.os }}-${{ runner.arch }}-trixie-xsdk-${{ hashFiles('xsdk/tools/toolchain/**') }}
+      - name: Build the cross compiler
+        if: steps.compiler.outputs.cache-hit != 'true'
+        run: |
+          if ! PREFIX="$GITHUB_WORKSPACE/xsdk-gcc" WORK=/tmp/xsdk-gcc-work JOBS="$(nproc)" \
+            bash xsdk/tools/toolchain/build.sh > /tmp/xsdk-gcc-build.log 2>&1; then
+            tail -n 150 /tmp/xsdk-gcc-build.log
+            exit 1
+          fi
+      - name: Build and verify XEX files
+        run: |
+          XSDK_REPO="$GITHUB_WORKSPACE/xsdk" XSDK_TOOLCHAIN="$GITHUB_WORKSPACE/xsdk-gcc" \
+            bash tools/build.sh
+          mkdir dist
+          install -m 0644 build/xbox/default.xex build/xbox/raw_probe.xex dist/
+          cd dist
+          sha256sum default.xex raw_probe.xex > SHA256SUMS
+      - name: Upload XEX artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: 360DiscScan-xex
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish prerelease
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: [tests, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the tested binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: 360DiscScan-xex
+          path: dist
+      - name: Package the prerelease
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          package="$RUNNER_TEMP/package"
+          mkdir -p "$package/360DiscScan/docs"
+          cp dist/default.xex dist/raw_probe.xex README.md README.ru.md CHANGELOG.md \
+            LICENSE LICENSE-360Health.txt LICENSE-xsdk.txt THIRD_PARTY_NOTICES-xsdk.md "$package/360DiscScan/"
+          cp docs/hardware-tests.md "$package/360DiscScan/docs/"
+          if [[ -d docs/screenshots ]]; then
+            cp -R docs/screenshots "$package/360DiscScan/docs/"
+          fi
+          archive="360DiscScan-$GITHUB_REF_NAME.zip"
+          (cd "$package" && python3 -m zipfile -c "$GITHUB_WORKSPACE/dist/$archive" 360DiscScan)
+          (cd dist && sha256sum "$archive" default.xex raw_probe.xex > SHA256SUMS)
+
+          awk -v version="${GITHUB_REF_NAME#v}" '
+            /^## / {
+              if (found) exit
+              heading = $2
+              gsub(/^\[|\]$/, "", heading)
+              found = (heading == version)
+              next
+            }
+            found { print }
+          ' CHANGELOG.md > dist/release-notes.md
+          if ! grep -q '[^[:space:]]' dist/release-notes.md; then
+            echo "::error file=CHANGELOG.md::Add release notes for $GITHUB_REF_NAME."
+            exit 1
+          fi
+      - name: Publish files to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(dist/"360DiscScan-$GITHUB_REF_NAME.zip" dist/default.xex dist/raw_probe.xex
+            dist/SHA256SUMS LICENSE LICENSE-360Health.txt LICENSE-xsdk.txt THIRD_PARTY_NOTICES-xsdk.md)
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            if [[ "$draft" == false ]]; then
+              echo "$GITHUB_REF_NAME is already published."
+              exit 0
+            fi
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag \
+              --title "360DiscScan $GITHUB_REF_NAME" --notes-file dist/release-notes.md \
+              --draft --prerelease
+          fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease

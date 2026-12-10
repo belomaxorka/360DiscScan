@@ -1,0 +1,16 @@
+--- a/src/log.c
++++ b/src/log.c
+@@ -33,12 +33,9 @@
+ 	const char *folder;
+ } LogFolder;
+ 
+-// game: is where the title was launched from; cache: is the folder Xenia lets titles write to.
++// DiscScan confines startup writes to the directory containing its XEX.
+ static const LogFolder log_folders[] = {
+ 	{ OB_DOS_DEVICES, "game:\\" },
+-	{ 0, "\\Device\\Harddisk0\\Partition1\\" },
+-	{ 0, "\\Device\\Mass0\\" },
+-	{ OB_DOS_DEVICES, "cache:\\" },
+ };
+ 
+ // Guards log_line and the file; threads log concurrently.
