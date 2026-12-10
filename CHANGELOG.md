@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show unread bytes as a share of the planned pass and use bytes or KiB for small unread amounts.
+
 ## 0.1.1
 
 - Follow the current scan block on the map by default, show page progress, and keep the selected page when browsing manually.

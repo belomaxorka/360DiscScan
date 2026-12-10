@@ -53,7 +53,7 @@ A map page shows a screenful of consecutive squares. It can contain several file
 
 On one retail **GTA V Install Disc**, 32 MiB windows in the same file averaged **2.14 MiB/s in Auto** and **5.06 MiB/s in Full**, with 32 read requests per window. Both windows were fully readable. A separate comparison found less than 1% difference in throughput between requests of 1, 4, and 8 MiB. [Measurement notes](docs/hardware-tests.md)
 
-Each scan saves a `summary.json` and `blocks.csv` in its own folder under `Reports/`. **Checked** includes blocks that reached a verdict, including recorded read failures. **Read** shows successfully read bytes. The report includes coverage, throughput, retries, available status codes, and disc and drive metadata.
+Each scan saves a `summary.json` and `blocks.csv` in its own folder under `Reports/`. **Checked** includes blocks that reached a verdict, including recorded read failures. **Read** shows successfully read bytes. **Unread** shows the amount and its share of the planned pass, with small amounts in bytes or KiB. In Quick, `inventory.bytes` counts the size of the listed files and `coverage.planned_bytes` counts only the sample ranges. The report includes coverage, throughput, retries, available status codes, and disc and drive metadata.
 
 ## Building
 

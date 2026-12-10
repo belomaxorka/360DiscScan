@@ -268,8 +268,23 @@ static void draw_progress(const Screen *screen, const DsView *view, int32_t y)
              tenths / 10, tenths % 10, view->files, (unsigned)(DS_BLOCK_SIZE / (1024 * 1024)));
     else
         line(screen, x, y, 1, INK, "Checked %u.%u%% | %" PRIu32 " files", tenths / 10, tenths % 10, view->files);
-    line(screen, x, y + 20, 1, MUTED, "Read %.1f / %.1f MiB | Unread %.1f MiB",
-         (double)view->read_bytes / 1048576, (double)view->planned_bytes / 1048576, (double)view->unread_bytes / 1048576);
+    char unread_amount[32];
+    if (view->unread_bytes < 1024)
+        snprintf(unread_amount, sizeof unread_amount, "%" PRIu64 " B", view->unread_bytes);
+    else if (view->unread_bytes < 1048576)
+        snprintf(unread_amount, sizeof unread_amount, "%.1f KiB", (double)view->unread_bytes / 1024);
+    else
+        snprintf(unread_amount, sizeof unread_amount, "%.1f MiB", (double)view->unread_bytes / 1048576);
+
+    const double percent = 100.0 * (double)view->unread_bytes / (double)view->planned_bytes;
+    char unread_percent[16];
+    if (view->unread_bytes && percent < 0.01)
+        snprintf(unread_percent, sizeof unread_percent, "<0.01%%");
+    else
+        snprintf(unread_percent, sizeof unread_percent, "%.2f%%", percent);
+    line(screen, x, y + 20, 1, MUTED, "Read %.1f/%.1f MiB | Unread %s (%s)",
+         (double)view->read_bytes / 1048576, (double)view->planned_bytes / 1048576,
+         unread_amount, unread_percent);
 }
 
 static void draw_spindle(const Screen *screen, const DsSpindleReport *spindle, int32_t y)
