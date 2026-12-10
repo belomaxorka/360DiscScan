@@ -2,6 +2,8 @@
 
 The tests below ran on one RGH Xbox 360 started from Aurora using a retail GTA V Install Disc. The build IDs identify the binaries used for each run. Media IDs and drive firmware strings describe what the disc and drive reported.
 
+The two GitHub Actions builds of these sources produced matching XEX checksums. The local toolchain used for the tests below was built in a different directory. Its newlib assertion strings carry that build path, so the locally tested XEX checksums differ from the GitHub artifacts.
+
 ## Spindle profile comparison
 
 Build `875095a283b8` read two adjacent 32 MiB windows of the same installation file with the same 1 MiB request limit. Speeds are calculated from bytes returned and the time spent in the read requests.

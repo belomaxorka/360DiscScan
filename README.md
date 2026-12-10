@@ -65,12 +65,12 @@ mkdir -p "$deps"
 git init "$deps/xsdk"
 git -C "$deps/xsdk" fetch --depth 1 https://github.com/xenosworks/xsdk.git "$xsdk_ref"
 git -C "$deps/xsdk" checkout --detach "$xsdk_ref"
-PREFIX="$deps/xsdk-gcc" WORK="$deps/compiler-work" \
+PREFIX="$deps/xsdk-gcc" WORK=/tmp/xsdk-gcc-work \
   JOBS="$(nproc)" bash "$deps/xsdk/tools/toolchain/build.sh"
 XSDK_REPO="$deps/xsdk" XSDK_TOOLCHAIN="$deps/xsdk-gcc" bash tools/build.sh
 ```
 
-`tools/build.sh` runs the C tests, builds `build/xbox/default.xex` and `build/xbox/raw_probe.xex`, and prints their SHA-256 checksums. With a native compiler, run the tests without an Xbox toolchain:
+`tools/build.sh` runs the C tests, builds `build/xbox/default.xex` and `build/xbox/raw_probe.xex`, and prints their SHA-256 checksums. Use `WORK=/tmp/xsdk-gcc-work` as in GitHub Actions to match the newlib source paths embedded in the XEX files. With a native compiler, run the tests without an Xbox toolchain:
 
 ```bash
 cmake -S . -B build/host -G Ninja
