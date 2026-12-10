@@ -1,5 +1,7 @@
 #include "session.h"
+#include "report_path.h"
 #include "xsdk/gpu.h"
+#include "xsdk/kernel.h"
 #include "xsdk/log.h"
 #include "xsdk/present.h"
 #include "xsdk/text.h"
@@ -12,6 +14,8 @@
 #ifndef DS_BUILD_ID
 #define DS_BUILD_ID "local"
 #endif
+
+#define APP_TITLE "360DiscScan"
 
 #define INK UINT32_C(0xffe6edf3)
 #define MUTED UINT32_C(0xff9aabc0)
@@ -123,6 +127,8 @@ static const char *phase_name(const DsView *view)
         case DS_RESOURCE_ERROR: return "Could not start or allocate the scan";
         case DS_REPORT_ERROR: return "Could not save report";
         case DS_SPINDLE_ERROR: return "Drive profile command failed. See summary.json.";
+        case DS_PARTIAL_RETRY_BUDGET: return "Partial pass: retry time limit";
+        case DS_PARTIAL_FILE_ACCESS: return "Partial pass: file open errors";
         case DS_RUNNING: break;
         }
         break;
@@ -193,6 +199,29 @@ static void draw_speed(const Screen *screen, const DsView *view)
     }
 }
 
+static void format_bytes(char *buffer, size_t capacity, uint64_t bytes)
+{
+    if (bytes < 1024)
+        snprintf(buffer, capacity, "%" PRIu64 " B", bytes);
+    else if (bytes < 1048576)
+        snprintf(buffer, capacity, "%.1f KiB", (double)bytes / 1024);
+    else
+        snprintf(buffer, capacity, "%.1f MiB", (double)bytes / 1048576);
+}
+
+static void draw_path(const Screen *screen, int32_t y, uint32_t color, const char *path)
+{
+    const size_t columns = (size_t)(screen->right - screen->left) / XSDK_TEXT_CELL_WIDTH;
+    if (strlen(path) > columns && columns > 3) {
+        path += strlen(path) - columns + 3;
+        while (((unsigned char)*path & 0xc0) == 0x80)
+            ++path;
+        line(screen, screen->left, y, 1, color, "...%s", path);
+    } else {
+        line(screen, screen->left, y, 1, color, "%s", path);
+    }
+}
+
 static void draw_detail(const Screen *screen, const DsView *view)
 {
     const int32_t x = screen->left, y = screen->detail_y;
@@ -202,22 +231,18 @@ static void draw_detail(const Screen *screen, const DsView *view)
         line(screen, x, y, 1, INK, "Latest %.2f MiB/s   Average %.2f MiB/s", (double)view->recent_bps / 1048576, average);
         line(screen, x, y + 20, 1, MUTED, "Unique bytes per elapsed second");
     } else if (view->cells) {
-        const char *path = view->file;
-        const size_t columns = (size_t)(screen->right - screen->left) / XSDK_TEXT_CELL_WIDTH;
-        if (strlen(path) > columns && columns > 3) {
-            path += strlen(path) - columns + 3;
-            while (((unsigned char)*path & 0xc0) == 0x80)
-                ++path;
-            line(screen, x, y, 1, INK, "...%s", path);
-        } else {
-            line(screen, x, y, 1, INK, "%s", path);
-        }
+        draw_path(screen, y, INK, view->file);
         const DsBlockResult *result = &view->tile.result;
         line(screen, x, y + 20, 1, MUTED, "#%" PRIu32 "  Offset %" PRIu64 "  Length %" PRIu32,
              view->selected + 1, view->tile.offset, view->tile.length);
-        if (view->tile.open_failed)
-            line(screen, x, y + 40, 1, tile_colors[DS_RED], "Open NTSTATUS 0x%08" PRIX32, view->tile.open_status);
-        else if (result->attempts) {
+        if (view->tile.open_failed) {
+            line(screen, x, y + 40, 1, MUTED, "File open failed | NTSTATUS 0x%08" PRIX32, view->tile.open_status);
+        } else if (result->stop == DS_STOP_RETRY_BUDGET) {
+            char unchecked[32];
+            format_bytes(unchecked, sizeof unchecked, result->unchecked_bytes);
+            line(screen, x, y + 40, 1, MUTED, "Retry limit | %s unchecked | 0x%08" PRIX32,
+                 unchecked, result->last_status);
+        } else if (result->attempts) {
             const uint32_t status = result->had_failure ? result->first_failure_status : result->last_status;
             line(screen, x, y + 40, 1, MUTED, "Calls %" PRIu32 " | %" PRIu64 "ms | %s0x%08" PRIX32, result->attempts,
                  result->latency_us / 1000, result->had_failure ? "First " : "", status);
@@ -227,8 +252,11 @@ static void draw_detail(const Screen *screen, const DsView *view)
         line(screen, x, y + 60, 1, tile_colors[DS_RED], "Report error %d", view->report_errno);
     else if (view->worker_status)
         line(screen, x, y + 60, 1, tile_colors[DS_RED], "Worker NTSTATUS 0x%08" PRIX32, view->worker_status);
-    else if (view->report_path[0])
-        line(screen, x, y + 60, 1, MUTED, "%s", view->report_path);
+    else if (view->report_path[0]) {
+        char path[DS_DISPLAY_PATH];
+        (void)ds_report_display_path(path, sizeof path, ExLoadedImageName, view->report_path);
+        draw_path(screen, y + 60, MUTED, path);
+    }
 }
 
 static void draw_drive(const Screen *screen, const DiscDriveInfo *drive)
@@ -268,13 +296,10 @@ static void draw_progress(const Screen *screen, const DsView *view, int32_t y)
              tenths / 10, tenths % 10, view->files, (unsigned)(DS_BLOCK_SIZE / (1024 * 1024)));
     else
         line(screen, x, y, 1, INK, "Checked %u.%u%% | %" PRIu32 " files", tenths / 10, tenths % 10, view->files);
-    char unread_amount[32];
-    if (view->unread_bytes < 1024)
-        snprintf(unread_amount, sizeof unread_amount, "%" PRIu64 " B", view->unread_bytes);
-    else if (view->unread_bytes < 1048576)
-        snprintf(unread_amount, sizeof unread_amount, "%.1f KiB", (double)view->unread_bytes / 1024);
-    else
-        snprintf(unread_amount, sizeof unread_amount, "%.1f MiB", (double)view->unread_bytes / 1048576);
+    char read[32], planned[32], unread_amount[32];
+    format_bytes(read, sizeof read, view->read_bytes);
+    format_bytes(planned, sizeof planned, view->planned_bytes);
+    format_bytes(unread_amount, sizeof unread_amount, view->unread_bytes);
 
     const double percent = 100.0 * (double)view->unread_bytes / (double)view->planned_bytes;
     char unread_percent[16];
@@ -282,9 +307,8 @@ static void draw_progress(const Screen *screen, const DsView *view, int32_t y)
         snprintf(unread_percent, sizeof unread_percent, "<0.01%%");
     else
         snprintf(unread_percent, sizeof unread_percent, "%.2f%%", percent);
-    line(screen, x, y + 20, 1, MUTED, "Read %.1f/%.1f MiB | Unread %s (%s)",
-         (double)view->read_bytes / 1048576, (double)view->planned_bytes / 1048576,
-         unread_amount, unread_percent);
+    line(screen, x, y + 20, 1, MUTED, "Read %s/%s%sUnread %s (%s)",
+         read, planned, screen->compact ? " " : " | ", unread_amount, unread_percent);
 }
 
 static void draw_spindle(const Screen *screen, const DsSpindleReport *spindle, int32_t y)
@@ -320,8 +344,16 @@ static void draw(const Screen *screen, const DsView *view, const DiscDriveInfo *
 {
     const int32_t x = screen->left, y = screen->top;
     const int32_t body = y + (screen->compact ? 24 : 43);
-    line(screen, x, y, screen->compact ? 1 : 2, INK, "DiscScan");
-    line(screen, x, body, 1, ACCENT, "%s", phase_name(view));
+    const uint32_t scale = screen->compact ? 1 : 2;
+    line(screen, x, y, scale, INK, APP_TITLE);
+    const int32_t version_x = x + (int32_t)((sizeof APP_TITLE - 1) * XSDK_TEXT_CELL_WIDTH * scale) + 10;
+    line(screen, version_x, y + (screen->compact ? 0 : 10), 1, MUTED, "v" DS_VERSION);
+    if (view->pending_read_us >= DS_RETRY_BUDGET_US) {
+        line(screen, x, body, 1, ACCENT, "%s: %" PRIu64 " s",
+             view->cancelling ? "Cancel pending" : "DVD request pending", view->pending_read_us / 1000000);
+    } else {
+        line(screen, x, body, 1, ACCENT, "%s", phase_name(view));
+    }
     if (!drive_page && view->phase != DS_IDLE) {
         draw_progress(screen, view, body + 20);
         draw_spindle(screen, &view->spindle, body + 60);
@@ -467,7 +499,7 @@ static void run_screen(Screen screen)
 
 int main(void)
 {
-    xsdk_log_write("DiscScan build " DS_BUILD_ID);
+    xsdk_log_write(APP_TITLE " v" DS_VERSION " build " DS_BUILD_ID);
     ds_session_init();
     const NTSTATUS gpu = xsdk_gpu_open();
     if (NT_SUCCESS(gpu)) {

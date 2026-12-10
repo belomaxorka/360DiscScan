@@ -48,8 +48,8 @@ jobs:
             echo "::error::Release tags must use vMAJOR.MINOR.PATCH."
             exit 1
           fi
-          expected="${GITHUB_REF_NAME#v}.0"
-          version=$(sed -nE 's/^[[:space:]]*xsdk_add_xex\(default[[:space:]].*[[:space:]]VERSION[[:space:]]+([0-9.]+)[[:space:]]*\).*/\1/p' CMakeLists.txt)
+          expected="${GITHUB_REF_NAME#v}"
+          version=$(sed -nE 's/^[[:space:]]*project\(DiscScan[[:space:]]+VERSION[[:space:]]+([0-9.]+)[[:space:]].*/\1/p' CMakeLists.txt)
           if [[ "$version" != "$expected" ]]; then
             echo "::error file=CMakeLists.txt::default VERSION must be $expected for this tag (found '$version')."
             exit 1

@@ -11,14 +11,15 @@
 
 enum {
     DS_REPORT_PATH = 96, DS_SPEED_POINTS = 60, DS_PAGE_CELLS = 750, DS_DISPLAY_PATH = 256,
-    DS_PROFILE_COUNT = 2
+    DS_PROFILE_COUNT = 2, DS_RETRY_BUDGET_US = 30000000
 };
 
 typedef enum { DS_QUICK, DS_FULL, DS_BENCHMARK } DsMode;
 typedef enum { DS_IDLE, DS_INVENTORY, DS_SPINDLE, DS_READING, DS_SAVING, DS_FINISHED } DsPhase;
 typedef enum {
     DS_RUNNING, DS_COMPLETE, DS_CANCELLED, DS_MEDIA_REMOVED, DS_INCOMPLETE_INVENTORY,
-    DS_NO_FILES, DS_RESOURCE_ERROR, DS_REPORT_ERROR, DS_SPINDLE_ERROR
+    DS_NO_FILES, DS_RESOURCE_ERROR, DS_REPORT_ERROR, DS_SPINDLE_ERROR, DS_PARTIAL_RETRY_BUDGET,
+    DS_PARTIAL_FILE_ACCESS
 } DsOutcome;
 
 typedef struct {
@@ -48,7 +49,7 @@ typedef struct {
     uint32_t selected, page_start, page_cells, page_checked;
     DsSpindleReport spindle;
     uint64_t inventory_bytes, planned_bytes, read_bytes, unread_bytes;
-    uint64_t elapsed_us;
+    uint64_t elapsed_us, pending_read_us;
     uint32_t recent_bps, speed[DS_SPEED_POINTS];
     size_t speed_count;
     uint32_t worker_status;

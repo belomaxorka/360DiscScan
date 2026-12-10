@@ -48,6 +48,18 @@ static const char *tile_name(DsBlockState state)
     return names[state];
 }
 
+static const char *stop_name(DsStopReason stop)
+{
+    switch (stop) {
+    case DS_STOP_NONE: return "";
+    case DS_STOP_CANCELLED: return "cancelled";
+    case DS_STOP_MEDIA_CHANGED: return "media_changed";
+    case DS_STOP_INVALID_RANGE: return "invalid_range";
+    case DS_STOP_RETRY_BUDGET: return "retry_budget";
+    }
+    return "";
+}
+
 static FILE *csv_row(DsReport *report, const char *kind, const char *path)
 {
     FILE *file = report->csv;
@@ -87,7 +99,7 @@ bool ds_report_begin(DsReport *report)
                 return false;
             }
             fputs("kind,path,offset,length,state,bytes_read,unread_bytes,unchecked_bytes,attempts,retries,latency_us,"
-                  "ntstatus,first_failure_ntstatus,open_ntstatus,crc32,spindle_profile\r\n", report->csv);
+                  "ntstatus,first_failure_ntstatus,open_ntstatus,crc32,spindle_profile,stop_reason\r\n", report->csv);
             return true;
         }
         if (errno != EEXIST)
@@ -102,7 +114,7 @@ void ds_report_file(DsReport *report, const OpticalFile *entry)
 {
     FILE *file = csv_row(report, "file", entry->path);
     if (file)
-        fprintf(file, ",%" PRIu64 ",,,,,,,,,,,,\r\n", entry->size);
+        fprintf(file, ",%" PRIu64 ",,,,,,,,,,,,,\r\n", entry->size);
 }
 
 void ds_report_tile(DsReport *report, const char *path, const DsTile *tile, const uint32_t *crc32)
@@ -122,7 +134,8 @@ void ds_report_tile(DsReport *report, const char *path, const DsTile *tile, cons
     fputc(',', file);
     if (crc32)
         fprintf(file, "%08" PRIX32, *crc32);
-    fprintf(file, ",%s\r\n", ds_spindle_profile_name(tile->profile));
+    const char *reason = result->stop == DS_STOP_NONE && tile->open_failed ? "open_failed" : stop_name(result->stop);
+    fprintf(file, ",%s,%s\r\n", ds_spindle_profile_name(tile->profile), reason);
 }
 
 void ds_report_gap(DsReport *report, const char *path, uint64_t offset, uint64_t length,
@@ -134,7 +147,7 @@ void ds_report_gap(DsReport *report, const char *path, uint64_t offset, uint64_t
     fprintf(file, "%" PRIu64 ",%" PRIu64 ",%s,0,%" PRIu64 ",%" PRIu64 ",,,,", offset, length,
             tile_name(state), state == DS_RED ? length : 0, state == DS_GRAY ? length : 0);
     status_hex(file, status, false);
-    fputs(",,,,\r\n", file);
+    fputs(",,,,,\r\n", file);
 }
 
 static void write_inventory(FILE *file, const OpticalInventory *inventory)
@@ -230,8 +243,8 @@ bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
         return false;
     }
     static const char *const modes[] = { "quick", "full", "benchmark" };
-    fprintf(file, "{\n  \"schema\": 1,\n  \"app\": \"DiscScan\",\n  \"build\": \"%s\",\n  \"mode\": \"%s\",\n"
-            "  \"status\": \"%s\",\n  \"offset_basis\": \"file_bytes\",\n", DS_BUILD_ID,
+    fprintf(file, "{\n  \"schema\": 1,\n  \"app\": \"DiscScan\",\n  \"version\": \"%s\",\n  \"build\": \"%s\",\n  \"mode\": \"%s\",\n"
+            "  \"status\": \"%s\",\n  \"offset_basis\": \"file_bytes\",\n", DS_VERSION, DS_BUILD_ID,
             modes[summary->mode], ds_outcome_name(summary->outcome));
     write_inventory(file, summary->inventory);
     write_disc(file, summary);
@@ -245,6 +258,12 @@ bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
             ",\"gray\":%" PRIu32 "},\n", summary->green, summary->yellow, summary->red, summary->gray);
     fprintf(file, "  \"reads\": {\"requests\":%" PRIu64 ",\"application_retries\":%" PRIu64
             ",\"total_latency_us\":%" PRIu64 "},\n", summary->attempts, summary->retries, summary->io_us);
+    fprintf(file, "  \"retry_budget\": {\"limit_us\":%u,\"limited_blocks\":%" PRIu32
+            ",\"unchecked_bytes\":%" PRIu64 ",\"slow_completed_blocks\":%" PRIu32 "},\n",
+            (unsigned)DS_RETRY_BUDGET_US, summary->limited_blocks, summary->limited_bytes,
+            summary->slow_read_blocks);
+    fprintf(file, "  \"file_open\": {\"unavailable_blocks\":%" PRIu32 ",\"unchecked_bytes\":%" PRIu64 "},\n",
+            summary->open_failed_blocks, summary->open_failed_bytes);
     const double average_bps = summary->elapsed_us ? (double)summary->read_bytes * 1e6 / summary->elapsed_us : 0;
     fprintf(file, "  \"speed\": {\"elapsed_us\":%" PRIu64 ",\"average_bytes_per_second\":%.0f,"
             "\"peak_sample_bytes_per_second\":%" PRIu32 "},\n", summary->elapsed_us, average_bps, summary->peak_bps);

@@ -24,6 +24,7 @@ typedef enum {
     DS_STOP_CANCELLED,
     DS_STOP_MEDIA_CHANGED,
     DS_STOP_INVALID_RANGE,
+    DS_STOP_RETRY_BUDGET,
 } DsStopReason;
 
 typedef enum {
@@ -69,6 +70,12 @@ typedef void (*DsGapFn)(void *context, const DsGap *gap);
 
 DsBlockResult ds_scan_block(uint64_t offset, uint32_t length, DsReadFn read,
                             DsCancelFn cancelled, DsGapFn gap, void *context);
+
+/* Budget is completed I/O time per block. Zero leaves retries unlimited by time.
+ * The first request always runs unless cancelled; an in-flight call finishes
+ * normally. A budget stop leaves the remainder unchecked. */
+DsBlockResult ds_scan_block_with_budget(uint64_t offset, uint32_t length, uint64_t budget_us,
+                                        DsReadFn read, DsCancelFn cancelled, DsGapFn gap, void *context);
 
 /* initial is this tile's portion of an already-issued read. The valid prefix
  * counts even if cancellation has since been requested. Shared request metrics

@@ -37,7 +37,7 @@ typedef struct {
     DsSpindleProfile profile;
     DsSpindleReport spindle;
     uint64_t inventory_bytes, planned_bytes, read_bytes, unread_bytes;
-    uint64_t started_us, finished_us, speed_sample_us, speed_sample_bytes;
+    uint64_t started_us, finished_us, speed_sample_us, speed_sample_bytes, pending_read_start_us;
     uint32_t speed[DS_SPEED_POINTS], peak_bps, worker_status;
     size_t speed_count, next_speed;
     int report_errno;
@@ -75,7 +75,8 @@ const char *ds_outcome_name(DsOutcome outcome)
 {
     static const char *const labels[] = {
         "running", "complete", "cancelled", "media_removed", "inventory_incomplete",
-        "no_files", "resource_error", "report_error", "spindle_error"
+        "no_files", "resource_error", "report_error", "spindle_error", "retry_budget_exhausted",
+        "file_access_incomplete"
     };
     return labels[outcome];
 }
@@ -250,8 +251,14 @@ static DsIoResult read_dvd(void *opaque, uint64_t offset, uint32_t length)
 {
     Reader *reader = opaque;
     const uint64_t start = ds_now_us();
+    lock();
+    session.pending_read_start_us = start;
+    unlock();
     const OpticalRead read = optical_read(reader->handle, offset, reader->buffer, length);
     const uint64_t elapsed = ds_now_us() - start;
+    lock();
+    session.pending_read_start_us = 0;
+    unlock();
     const bool success = optical_status_ok(read.status);
     DsIoKind kind = success ? DS_IO_OK : DS_IO_ERROR;
     if (!success && optical_status_media_removed(read.status))
@@ -276,6 +283,12 @@ static void record_tile(Cell *cell, const DsTile *tile, DsSummary *summary)
     summary->attempts += result->attempts;
     summary->retries += result->retry_calls;
     summary->io_us += result->latency_us;
+    if (result->stop == DS_STOP_RETRY_BUDGET) {
+        ++summary->limited_blocks;
+        summary->limited_bytes += result->unchecked_bytes;
+    }
+    if (result->read_bytes == tile->length && result->latency_us >= DS_RETRY_BUDGET_US)
+        ++summary->slow_read_blocks;
     if (summary->mode == DS_BENCHMARK) {
         DsProfileStats *profile = &summary->profiles[tile->profile == DS_SPINDLE_AUTO ? 0 : 1];
         profile->read_bytes += result->read_bytes;
@@ -326,7 +339,8 @@ static DsOutcome stopped(DsStopReason stop)
     case DS_STOP_CANCELLED: return DS_CANCELLED;
     case DS_STOP_MEDIA_CHANGED: return DS_MEDIA_REMOVED;
     case DS_STOP_INVALID_RANGE: return DS_RESOURCE_ERROR;
-    case DS_STOP_NONE: return DS_RUNNING;
+    case DS_STOP_NONE:
+    case DS_STOP_RETRY_BUDGET: return DS_RUNNING;
     }
     return DS_RESOURCE_ERROR;
 }
@@ -411,7 +425,8 @@ static void read_tile(DsReport *report, DsSummary *summary, Reader *reader, Cell
 {
     DsTile tile = cell->tile;
     reader->crc = UINT32_MAX;
-    tile.result = ds_scan_block(tile.offset, tile.length, read_dvd, cancelled, report_gap, reader);
+    tile.result = ds_scan_block_with_budget(tile.offset, tile.length, DS_RETRY_BUDGET_US,
+                                           read_dvd, cancelled, report_gap, reader);
     summary->outcome = stopped(tile.result.stop);
     const uint32_t crc = reader->crc ^ UINT32_MAX;
     ds_report_tile(report, reader->path, &tile,
@@ -469,14 +484,15 @@ static void run_plan(DsReport *report, DsSummary *summary, Reader *reader, Cell 
         } else {
             tile.open_failed = true;
             tile.open_status = open_status;
-            if (optical_status_media_removed(open_status))
+            if (optical_status_media_removed(open_status)) {
+                tile.result.stop = DS_STOP_MEDIA_CHANGED;
                 summary->outcome = DS_MEDIA_REMOVED;
-            else if (cancelled(NULL))
+            } else if (cancelled(NULL)) {
+                tile.result.stop = DS_STOP_CANCELLED;
                 summary->outcome = DS_CANCELLED;
-            else {
-                tile.result.state = DS_RED;
-                tile.result.unchecked_bytes = 0;
-                tile.result.unread_bytes = tile.length;
+            } else {
+                ++summary->open_failed_blocks;
+                summary->open_failed_bytes += tile.length;
             }
             ds_report_gap(report, reader->path, tile.offset, tile.length, tile.result.state, &open_status);
             ds_report_tile(report, reader->path, &tile, NULL);
@@ -497,8 +513,14 @@ static void run_plan(DsReport *report, DsSummary *summary, Reader *reader, Cell 
     if (summary->outcome == DS_RUNNING) {
         if (cancelled(NULL))
             summary->outcome = DS_CANCELLED;
+        else if (!session.inventory.complete)
+            summary->outcome = DS_INCOMPLETE_INVENTORY;
+        else if (summary->limited_blocks)
+            summary->outcome = DS_PARTIAL_RETRY_BUDGET;
+        else if (summary->open_failed_blocks)
+            summary->outcome = DS_PARTIAL_FILE_ACCESS;
         else
-            summary->outcome = session.inventory.complete ? DS_COMPLETE : DS_INCOMPLETE_INVENTORY;
+            summary->outcome = DS_COMPLETE;
     }
     report_remainder(report, cells, cursor, count);
 }
@@ -639,6 +661,7 @@ bool ds_session_start(DsMode mode, const DiscDriveInfo *drive, DsSpindleProfile 
     session.unread_bytes = 0;
     session.started_us = 0;
     session.finished_us = 0;
+    session.pending_read_start_us = 0;
     session.speed_count = 0;
     session.next_speed = 0;
     session.speed_sample_us = 0;
@@ -696,6 +719,8 @@ void ds_session_view(DsView *view, uint32_t selected, uint32_t page_size, bool f
         if (session.phase == DS_READING)
             sample_speed_locked(now, false);
     }
+    if (session.pending_read_start_us && now >= session.pending_read_start_us)
+        view->pending_read_us = now - session.pending_read_start_us;
     view->speed_count = session.speed_count;
     const size_t oldest = (session.next_speed + DS_SPEED_POINTS - session.speed_count) % DS_SPEED_POINTS;
     for (size_t i = 0; i < session.speed_count; ++i)

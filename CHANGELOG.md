@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - Show unread bytes as a share of the planned pass and use bytes or KiB for small unread amounts.
+- Display units for both read totals, show the version in the title, and resolve the report path to the application folder.
+- Cap retry time per block and report unchecked ranges separately from confirmed read failures.
 
 ## 0.1.1
 

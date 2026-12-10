@@ -13,6 +13,8 @@
 enum {
     TEST_LATENCY_US = 11,
     SHORT_PREFIX = 37,
+    SECOND_US = 1000000,
+    RETRY_BUDGET_US = 30 * SECOND_US,
 };
 
 static const uint32_t bad_status = UINT32_C(0xc000003f);
@@ -32,11 +34,20 @@ typedef enum {
 } TestScenario;
 
 typedef struct {
+    uint32_t offset, length;
+    DsIoResult result;
+    bool cancel;
+} ReplayRead;
+
+typedef struct {
     TestScenario scenario;
     uint32_t length;
     uint32_t seed_prefix;
     unsigned calls;
     bool cancel;
+    const ReplayRead *replay;
+    size_t replay_count;
+    uint64_t latency_us;
     DsGap gaps[3];
     unsigned gap_count;
 } TestDisk;
@@ -52,6 +63,15 @@ static DsIoResult fake_read(void *context, uint64_t offset, uint32_t length)
     }
 
     const unsigned call = disk->calls++;
+    if (disk->replay) {
+        CHECK(call < disk->replay_count);
+        const ReplayRead *const read = &disk->replay[call];
+        CHECK(offset == test_base + read->offset && length == read->length);
+        disk->cancel |= read->cancel;
+        disk->latency_us += read->result.latency_us;
+        return read->result;
+    }
+
     DsIoResult result = {.kind = DS_IO_OK, .bytes = length, .latency_us = TEST_LATENCY_US};
     switch (disk->scenario) {
     case READ_CLEAN:
@@ -106,6 +126,7 @@ static DsIoResult fake_read(void *context, uint64_t offset, uint32_t length)
         result.bytes = 0;
         break;
     }
+    disk->latency_us += result.latency_us;
     return result;
 }
 
@@ -133,7 +154,7 @@ static void check_accounting(const TestDisk *disk, const DsBlockResult *result, 
     CHECK(result->read_bytes + result->unread_bytes + result->unchecked_bytes == disk->length);
     CHECK(result->attempts == disk->calls + (seed != NULL));
     CHECK(result->attempts == 0 ? result->retry_calls == 0 : result->retry_calls < result->attempts);
-    CHECK(result->latency_us == disk->calls * TEST_LATENCY_US + (seed ? seed->latency_us : 0));
+    CHECK(result->latency_us == disk->latency_us + (seed ? seed->latency_us : 0));
     uint32_t red_bytes = 0;
     uint32_t gray_bytes = 0;
     for (unsigned i = 0; i < disk->gap_count; i++) {
@@ -304,6 +325,125 @@ static void test_seeded_removal(void)
     CHECK(removed.first_failure_status == no_media_status && disk.gaps[0].status == no_media_status);
 }
 
+static DsBlockResult replay_with_budget(TestDisk *disk, const ReplayRead *reads, size_t count)
+{
+    disk->replay = reads;
+    disk->replay_count = count;
+    const DsBlockResult result = ds_scan_block_with_budget(test_base, disk->length, RETRY_BUDGET_US,
+                                                           fake_read, fake_cancel, record_gap, disk);
+    check_accounting(disk, &result, NULL);
+    CHECK(disk->calls == count);
+    return result;
+}
+
+static void test_budget_preserves_slow_completed_read(void)
+{
+    const uint32_t device_error = UINT32_C(0xc0000185);
+    const ReplayRead reads[] = {
+        { .length = DS_BLOCK_SIZE, .result = { .kind = DS_IO_ERROR, .status = device_error,
+                                              .latency_us = 2 * SECOND_US } },
+        { .length = DS_BLOCK_SIZE, .result = { .kind = DS_IO_OK, .bytes = DS_BLOCK_SIZE,
+                                              .latency_us = 31 * SECOND_US } },
+    };
+    TestDisk disk = {.length = DS_BLOCK_SIZE};
+    const DsBlockResult first = replay_with_budget(&disk, reads + 1, 1);
+    CHECK(first.state == DS_GREEN && first.stop == DS_STOP_NONE && first.read_bytes == DS_BLOCK_SIZE);
+    CHECK(first.latency_us == 31 * SECOND_US && first.retry_calls == 0 && disk.gap_count == 0);
+
+    disk = (TestDisk){.length = DS_BLOCK_SIZE};
+    const DsBlockResult recovered = replay_with_budget(&disk, reads, 2);
+    CHECK(recovered.state == DS_YELLOW && recovered.stop == DS_STOP_NONE && recovered.read_bytes == DS_BLOCK_SIZE);
+    CHECK(recovered.first_failure_status == device_error && recovered.last_status == 0);
+    CHECK(recovered.latency_us == 33 * SECOND_US && recovered.retry_calls == 1 && disk.gap_count == 0);
+}
+
+static void test_budget_preserves_short_prefix(void)
+{
+    const ReplayRead read = {
+        .length = DS_BLOCK_SIZE,
+        .result = {.kind = DS_IO_OK, .bytes = SHORT_PREFIX, .latency_us = 31 * SECOND_US},
+    };
+    TestDisk disk = {.length = DS_BLOCK_SIZE};
+    const DsBlockResult result = replay_with_budget(&disk, &read, 1);
+    CHECK(result.state == DS_GRAY && result.stop == DS_STOP_RETRY_BUDGET && result.read_bytes == SHORT_PREFIX);
+    CHECK(result.unread_bytes == 0 && result.retry_calls == 0 && disk.gap_count == 1);
+    CHECK(disk.gaps[0].offset == test_base + SHORT_PREFIX && disk.gaps[0].length == DS_BLOCK_SIZE - SHORT_PREFIX);
+}
+
+static void test_budget_stops_before_refinement(void)
+{
+    const uint32_t device_error = UINT32_C(0xc0000185), data_error = UINT32_C(0xc000009c);
+    const ReplayRead reads[] = {
+        { .length = DS_BLOCK_SIZE, .result = { .kind = DS_IO_ERROR, .status = device_error,
+                                              .latency_us = 7 * SECOND_US } },
+        { .length = DS_BLOCK_SIZE, .result = { .kind = DS_IO_ERROR, .status = device_error,
+                                              .latency_us = 11 * SECOND_US } },
+        { .length = DS_BLOCK_SIZE, .result = { .kind = DS_IO_ERROR, .status = data_error,
+                                              .latency_us = 12 * SECOND_US } },
+    };
+    TestDisk disk = {.length = DS_BLOCK_SIZE};
+    const DsBlockResult result = replay_with_budget(&disk, reads, 3);
+    CHECK(result.state == DS_GRAY && result.stop == DS_STOP_RETRY_BUDGET);
+    CHECK(result.read_bytes == 0 && result.unread_bytes == 0 && result.unchecked_bytes == DS_BLOCK_SIZE);
+    CHECK(result.first_failure_status == device_error && result.last_status == data_error && result.retry_calls == 2);
+    CHECK(disk.gap_count == 1 && disk.gaps[0].offset == test_base && disk.gaps[0].status == data_error);
+}
+
+static void test_budget_preserves_confirmed_terminal_gap(void)
+{
+    const uint32_t device_error = UINT32_C(0xc0000185), data_error = UINT32_C(0xc000009c);
+    const DsIoResult failure = {.kind = DS_IO_ERROR, .status = device_error, .latency_us = SECOND_US};
+    const DsIoResult expensive_failure = {.kind = DS_IO_ERROR, .status = data_error, .latency_us = 24 * SECOND_US};
+    const ReplayRead reads[] = {
+        { .length = DS_BLOCK_SIZE, .result = failure },
+        { .length = DS_BLOCK_SIZE, .result = failure },
+        { .length = DS_BLOCK_SIZE, .result = failure },
+        { .length = DS_MIDDLE_SIZE, .result = failure },
+        { .length = DS_MIDDLE_SIZE, .result = failure },
+        { .length = DS_MIN_SIZE, .result = {.kind = DS_IO_OK, .bytes = DS_MIN_SIZE, .latency_us = SECOND_US} },
+        { .offset = DS_MIN_SIZE, .length = DS_MIN_SIZE, .result = failure },
+        { .offset = DS_MIN_SIZE, .length = DS_MIN_SIZE, .result = expensive_failure },
+    };
+    TestDisk disk = {.length = DS_BLOCK_SIZE};
+    const DsBlockResult result = replay_with_budget(&disk, reads, 8);
+    CHECK(result.state == DS_RED && result.stop == DS_STOP_RETRY_BUDGET && result.retry_calls == 4);
+    CHECK(result.read_bytes == DS_MIN_SIZE && result.unread_bytes == DS_MIN_SIZE);
+    CHECK(disk.gap_count == 2 && disk.gaps[0].state == DS_RED && disk.gaps[1].state == DS_GRAY);
+    CHECK(disk.gaps[0].offset == test_base + DS_MIN_SIZE && disk.gaps[0].status == data_error);
+    CHECK(disk.gaps[1].offset == test_base + 2 * DS_MIN_SIZE &&
+          disk.gaps[1].length == DS_BLOCK_SIZE - 2 * DS_MIN_SIZE);
+
+    const ReplayRead smallest[] = {
+        { .length = DS_MIN_SIZE, .result = failure },
+        { .length = DS_MIN_SIZE, .result = failure },
+        { .length = DS_MIN_SIZE, .result = {.kind = DS_IO_ERROR, .status = data_error,
+                                            .latency_us = RETRY_BUDGET_US} },
+    };
+    disk = (TestDisk){.length = DS_MIN_SIZE};
+    const DsBlockResult terminal = replay_with_budget(&disk, smallest, 3);
+    CHECK(terminal.state == DS_RED && terminal.stop == DS_STOP_NONE && terminal.unread_bytes == DS_MIN_SIZE);
+    CHECK(terminal.unchecked_bytes == 0 && disk.gap_count == 1 && disk.gaps[0].status == data_error);
+}
+
+static void test_budget_cancel_and_removal_precedence(void)
+{
+    ReplayRead read = {
+        .length = DS_BLOCK_SIZE, .cancel = true,
+        .result = {.kind = DS_IO_ERROR, .status = bad_status, .latency_us = RETRY_BUDGET_US},
+    };
+    TestDisk disk = {.length = DS_BLOCK_SIZE};
+    const DsBlockResult cancelled = replay_with_budget(&disk, &read, 1);
+    CHECK(cancelled.state == DS_GRAY && cancelled.stop == DS_STOP_CANCELLED && cancelled.unread_bytes == 0);
+    CHECK(disk.gap_count == 1 && disk.gaps[0].status == bad_status);
+
+    disk = (TestDisk){.length = DS_BLOCK_SIZE};
+    read.result.kind = DS_IO_MEDIA_CHANGED;
+    read.result.status = no_media_status;
+    const DsBlockResult removed = replay_with_budget(&disk, &read, 1);
+    CHECK(removed.state == DS_GRAY && removed.stop == DS_STOP_MEDIA_CHANGED && removed.unread_bytes == 0);
+    CHECK(disk.gap_count == 1 && disk.gaps[0].status == no_media_status);
+}
+
 int main(void)
 {
     test_success();
@@ -318,6 +458,11 @@ int main(void)
     test_seeded_short();
     test_seeded_retry();
     test_seeded_removal();
+    test_budget_preserves_slow_completed_read();
+    test_budget_preserves_short_prefix();
+    test_budget_stops_before_refinement();
+    test_budget_preserves_confirmed_terminal_gap();
+    test_budget_cancel_and_removal_precedence();
     puts("DiscScan core cases passed (including offsets above 4 GiB).");
     return EXIT_SUCCESS;
 }

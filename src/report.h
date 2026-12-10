@@ -27,8 +27,10 @@ typedef struct {
     XexIdStatus execution_status;
     uint32_t execution_io_status;
     bool execution_attempted;
-    uint64_t planned_bytes, read_bytes, unread_bytes, attempts, retries, io_us, elapsed_us;
+    uint64_t planned_bytes, read_bytes, unread_bytes, attempts, retries, io_us, elapsed_us, limited_bytes;
+    uint64_t open_failed_bytes;
     uint32_t peak_bps, green, yellow, red, gray, total_cells, max_request_bytes;
+    uint32_t limited_blocks, slow_read_blocks, open_failed_blocks;
     DsProfileStats profiles[DS_PROFILE_COUNT];
 } DsSummary;
 

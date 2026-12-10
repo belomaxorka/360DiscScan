@@ -43,17 +43,19 @@ DiscScan requires an Xbox 360 that can run homebrew. The application folder must
 | Green | The first request returned the entire block. |
 | Yellow | Additional requests recovered the entire block. |
 | Red | Some bytes still could not be read after retries and refinement. |
-| Gray | The block has yet to reach a verdict. |
+| Gray | The block has unchecked bytes and no confirmed unread bytes. |
 
 During a full scan, each square represents up to **1 MiB** within one file. The last square of a file can be smaller. The 1 MiB limit is fixed in this release. DiscScan retries failed requests and narrows unresolved ranges to **64 KiB** and then **4 KiB** within the same square where possible. Drive and kernel retries, error correction, and actual spindle RPM are outside the application’s measurements.
 
 A map page shows a screenful of consecutive squares. It can contain several files or continue the same large file across pages. The path below the grid belongs to the selected square. Each new scan follows the current block by default. **Checked** on the map counts green, yellow, and red squares on the displayed page.
 
+A block has a 30-second budget for time spent in read requests. The current request can finish after the budget. A full success keeps its green or yellow result. DiscScan skips further retries once the budget is spent, records `retry_budget` in `blocks.csv`, and moves on with the unresolved bytes counted as unchecked. A block can contain both a confirmed unread range and an unchecked range. A file that could not be opened is reported separately from read errors.
+
 **Auto** leaves the spindle profile under system control. A fixed profile is requested through XAM before reading. DiscScan requests **Quiet** after a fixed-profile run, including cancellation. The report records both command results. The fixed profile has the same 1 MiB request limit as Auto. [XAM export table](https://github.com/xenia-project/xenia/blob/master/src/xenia/kernel/xam/xam_table.inc) · [Omni360 drive control](https://github.com/JustGillin/omni360/blob/25363d32bd1cb18421f3ed6cc7652aba858e4f4a/src/DiscWorker.cpp#L30-L76)
 
 On one retail **GTA V Install Disc**, 32 MiB windows in the same file averaged **2.14 MiB/s in Auto** and **5.06 MiB/s in Full**, with 32 read requests per window. Both windows were fully readable. A separate comparison found less than 1% difference in throughput between requests of 1, 4, and 8 MiB. [Measurement notes](docs/hardware-tests.md)
 
-Each scan saves a `summary.json` and `blocks.csv` in its own folder under `Reports/`. **Checked** includes blocks that reached a verdict, including recorded read failures. **Read** shows successfully read bytes. **Unread** shows the amount and its share of the planned pass, with small amounts in bytes or KiB. In Quick, `inventory.bytes` counts the size of the listed files and `coverage.planned_bytes` counts only the sample ranges. The report includes coverage, throughput, retries, available status codes, and disc and drive metadata.
+Each scan saves a `summary.json` and `blocks.csv` in its own `Reports` subfolder beside the XEX. The screen shows the location using the launch path when available. **Checked** includes read and confirmed unread bytes. **Read** shows the read and planned amounts in B, KiB, or MiB. **Unread** shows confirmed unread bytes as an amount and as a share of the planned pass. In Quick, `inventory.bytes` counts the size of the listed files and `coverage.planned_bytes` counts only the sample ranges.
 
 ## Building
 
