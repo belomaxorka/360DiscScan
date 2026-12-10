@@ -60,18 +60,25 @@ static const char *stop_name(DsStopReason stop)
     return "";
 }
 
+static void csv_quoted(FILE *file, const char *value)
+{
+    fputc('"', file);
+    for (const char *p = value; *p; ++p) {
+        if (*p == '"')
+            fputc('"', file);
+        fputc((unsigned char)*p, file);
+    }
+    fputc('"', file);
+}
+
 static FILE *csv_row(DsReport *report, const char *kind, const char *path)
 {
     FILE *file = report->csv;
     if (!file || report->error)
         return NULL;
-    fprintf(file, "%s,\"", kind);
-    for (const char *p = path; *p; ++p) {
-        if (*p == '"')
-            fputc('"', file);
-        fputc((unsigned char)*p, file);
-    }
-    fputs("\",", file);
+    fprintf(file, "%s,", kind);
+    csv_quoted(file, path);
+    fputc(',', file);
     report->rows++;
     return file;
 }
@@ -98,8 +105,16 @@ bool ds_report_begin(DsReport *report)
                 report->error = errno;
                 return false;
             }
+            snprintf(path, sizeof path, "%s/opens.csv", report->directory);
+            report->opens_csv = fopen(path, "wb");
+            if (!report->opens_csv) {
+                report->error = errno;
+                ds_report_close(report);
+                return false;
+            }
             fputs("kind,path,offset,length,state,bytes_read,unread_bytes,unchecked_bytes,attempts,retries,latency_us,"
                   "ntstatus,first_failure_ntstatus,open_ntstatus,crc32,spindle_profile,stop_reason\r\n", report->csv);
+            fputs("path,attempt,latency_us,ntstatus\r\n", report->opens_csv);
             return true;
         }
         if (errno != EEXIST)
@@ -115,6 +130,19 @@ void ds_report_file(DsReport *report, const OpticalFile *entry)
     FILE *file = csv_row(report, "file", entry->path);
     if (file)
         fprintf(file, ",%" PRIu64 ",,,,,,,,,,,,,\r\n", entry->size);
+}
+
+void ds_report_open_attempt(DsReport *report, const char *path, uint32_t attempt,
+                            uint64_t latency_us, uint32_t status)
+{
+    FILE *file = report->opens_csv;
+    if (!file || report->error)
+        return;
+    csv_quoted(file, path);
+    fprintf(file, ",%" PRIu32 ",%" PRIu64 ",", attempt, latency_us);
+    status_hex(file, &status, false);
+    fputs("\r\n", file);
+    report->open_rows++;
 }
 
 void ds_report_tile(DsReport *report, const char *path, const DsTile *tile, const uint32_t *crc32)
@@ -134,7 +162,9 @@ void ds_report_tile(DsReport *report, const char *path, const DsTile *tile, cons
     fputc(',', file);
     if (crc32)
         fprintf(file, "%08" PRIX32, *crc32);
-    const char *reason = result->stop == DS_STOP_NONE && tile->open_failed ? "open_failed" : stop_name(result->stop);
+    const char *reason = stop_name(result->stop);
+    if (result->stop == DS_STOP_NONE && tile->open_failed)
+        reason = tile->open_limited ? "open_budget" : "open_failed";
     fprintf(file, ",%s,%s\r\n", ds_spindle_profile_name(tile->profile), reason);
 }
 
@@ -230,7 +260,7 @@ bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
 {
     if (report->error)
         return false;
-    if (!flush_file(report->csv)) {
+    if (!flush_file(report->csv) || !flush_file(report->opens_csv)) {
         report->error = errno ? errno : EIO;
         return false;
     }
@@ -262,8 +292,12 @@ bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
             ",\"unchecked_bytes\":%" PRIu64 ",\"slow_completed_blocks\":%" PRIu32 "},\n",
             (unsigned)DS_RETRY_BUDGET_US, summary->limited_blocks, summary->limited_bytes,
             summary->slow_read_blocks);
-    fprintf(file, "  \"file_open\": {\"unavailable_blocks\":%" PRIu32 ",\"unchecked_bytes\":%" PRIu64 "},\n",
-            summary->open_failed_blocks, summary->open_failed_bytes);
+    fprintf(file, "  \"file_open\": {\"unavailable_blocks\":%" PRIu32 ",\"unchecked_bytes\":%" PRIu64
+            ",\"attempts\":%" PRIu64 ",\"total_latency_us\":%" PRIu64 ",\"files_failed\":%" PRIu32
+            ",\"files_limited\":%" PRIu32 ",\"longest_failure_streak\":%" PRIu32 ",\"limit_us\":%u},\n",
+            summary->open_failed_blocks, summary->open_failed_bytes, summary->open_attempts, summary->open_latency_us,
+            summary->open_failed_files, summary->open_limited_files, summary->open_longest_failure_streak,
+            (unsigned)DS_OPEN_BUDGET_US);
     const double average_bps = summary->elapsed_us ? (double)summary->read_bytes * 1e6 / summary->elapsed_us : 0;
     fprintf(file, "  \"speed\": {\"elapsed_us\":%" PRIu64 ",\"average_bytes_per_second\":%.0f,"
             "\"peak_sample_bytes_per_second\":%" PRIu32 "},\n", summary->elapsed_us, average_bps, summary->peak_bps);
@@ -285,7 +319,8 @@ bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
         }
         fputs("  ],\n", file);
     }
-    fprintf(file, "  \"blocks_csv_rows\": %" PRIu64 "\n}\n", report->rows);
+    fprintf(file, "  \"blocks_csv_rows\": %" PRIu64 ",\n  \"opens_csv_rows\": %" PRIu64 "\n}\n",
+            report->rows, report->open_rows);
     if (!flush_file(file))
         report->error = errno ? errno : EIO;
     if (fclose(file) != 0 && !report->error)
@@ -299,6 +334,9 @@ bool ds_report_close(DsReport *report)
 {
     if (report->csv && fclose(report->csv) != 0 && !report->error)
         report->error = errno;
+    if (report->opens_csv && fclose(report->opens_csv) != 0 && !report->error)
+        report->error = errno;
     report->csv = NULL;
+    report->opens_csv = NULL;
     return report->error == 0;
 }

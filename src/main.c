@@ -136,6 +136,41 @@ static const char *phase_name(const DsView *view)
     return "";
 }
 
+static void draw_phase(const Screen *screen, const DsView *view, int32_t y)
+{
+    const int32_t x = screen->left;
+    if (view->open_attempt) {
+        const char *status = "";
+        char streak[32];
+        if (view->cancelling)
+            status = " | Cancel pending";
+        else if (view->open_failure_streak) {
+            snprintf(streak, sizeof streak, " | %" PRIu32 " failed in a row", view->open_failure_streak);
+            status = streak;
+        } else if (view->pending_open_us >= DS_OPEN_BUDGET_US)
+            status = " | Still pending";
+        line(screen, x, y, 1, ACCENT, "Opening file %" PRIu32 "/%u | %.1f s%s", view->open_attempt,
+             (unsigned)(DS_EXTRA_ATTEMPTS + 1), (double)view->pending_open_us / 1000000, status);
+    } else if (view->pending_read_us >= DS_RETRY_BUDGET_US) {
+        line(screen, x, y, 1, ACCENT, "%s: %" PRIu64 " s",
+             view->cancelling ? "Cancel pending" : "DVD request pending", view->pending_read_us / 1000000);
+    } else if (view->phase == DS_FINISHED && view->open_failed_files &&
+               (view->outcome == DS_PARTIAL_FILE_ACCESS || view->outcome == DS_INCOMPLETE_INVENTORY ||
+                view->outcome == DS_CANCELLED)) {
+        const char *status = phase_name(view);
+        if (view->outcome == DS_PARTIAL_FILE_ACCESS)
+            status = "Partial pass";
+        else if (view->outcome == DS_INCOMPLETE_INVENTORY)
+            status = "Incomplete file list";
+        line(screen, x, y, 1, ACCENT, "%s | %" PRIu32 " file%s failed to open",
+             status, view->open_failed_files, view->open_failed_files == 1 ? "" : "s");
+    } else if (view->phase == DS_READING && view->open_failure_streak && !view->cancelling) {
+        line(screen, x, y, 1, ACCENT, "Scanning | Open failures in a row %" PRIu32, view->open_failure_streak);
+    } else {
+        line(screen, x, y, 1, ACCENT, "%s", phase_name(view));
+    }
+}
+
 static void draw_map(const Screen *screen, const DsView *view)
 {
     if (!view->page_cells)
@@ -236,7 +271,8 @@ static void draw_detail(const Screen *screen, const DsView *view)
         line(screen, x, y + 20, 1, MUTED, "#%" PRIu32 "  Offset %" PRIu64 "  Length %" PRIu32,
              view->selected + 1, view->tile.offset, view->tile.length);
         if (view->tile.open_failed) {
-            line(screen, x, y + 40, 1, MUTED, "File open failed | NTSTATUS 0x%08" PRIX32, view->tile.open_status);
+            line(screen, x, y + 40, 1, MUTED, "%s | NTSTATUS 0x%08" PRIX32,
+                 view->tile.open_limited ? "File open limit" : "File open failed", view->tile.open_status);
         } else if (result->stop == DS_STOP_RETRY_BUDGET) {
             char unchecked[32];
             format_bytes(unchecked, sizeof unchecked, result->unchecked_bytes);
@@ -348,15 +384,13 @@ static void draw(const Screen *screen, const DsView *view, const DiscDriveInfo *
     line(screen, x, y, scale, INK, APP_TITLE);
     const int32_t version_x = x + (int32_t)((sizeof APP_TITLE - 1) * XSDK_TEXT_CELL_WIDTH * scale) + 10;
     line(screen, version_x, y + (screen->compact ? 0 : 10), 1, MUTED, "v" DS_VERSION);
-    if (view->pending_read_us >= DS_RETRY_BUDGET_US) {
-        line(screen, x, body, 1, ACCENT, "%s: %" PRIu64 " s",
-             view->cancelling ? "Cancel pending" : "DVD request pending", view->pending_read_us / 1000000);
-    } else {
-        line(screen, x, body, 1, ACCENT, "%s", phase_name(view));
-    }
+    draw_phase(screen, view, body);
     if (!drive_page && view->phase != DS_IDLE) {
         draw_progress(screen, view, body + 20);
-        draw_spindle(screen, &view->spindle, body + 60);
+        if (view->open_attempt)
+            draw_path(screen, body + 60, MUTED, view->open_file);
+        else
+            draw_spindle(screen, &view->spindle, body + 60);
     }
 
     if (drive_page) {

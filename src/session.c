@@ -1,5 +1,6 @@
 #include "session.h"
 
+#include "open_policy.h"
 #include "optical.h"
 #include "report.h"
 #include "spindle_control.h"
@@ -38,6 +39,8 @@ typedef struct {
     DsSpindleReport spindle;
     uint64_t inventory_bytes, planned_bytes, read_bytes, unread_bytes;
     uint64_t started_us, finished_us, speed_sample_us, speed_sample_bytes, pending_read_start_us;
+    uint64_t pending_open_start_us;
+    uint32_t open_attempt, open_failed_files, open_failure_streak;
     uint32_t speed[DS_SPEED_POINTS], peak_bps, worker_status;
     size_t speed_count, next_speed;
     int report_errno;
@@ -236,6 +239,28 @@ typedef struct {
     bool checksum;
     uint32_t crc;
 } Reader;
+
+static DsOpenAttempt try_open_file(void *opaque, uint32_t attempt)
+{
+    Reader *reader = opaque;
+    lock();
+    const uint64_t start = ds_now_us();
+    session.pending_open_start_us = start;
+    session.open_attempt = attempt;
+    unlock();
+    const uint32_t status = optical_open(reader->path, &reader->handle);
+    const uint64_t elapsed = ds_now_us() - start;
+    lock();
+    session.open_attempt = 0;
+    unlock();
+    ds_report_open_attempt(reader->report, reader->path, attempt, elapsed, status);
+    DsIoKind kind = DS_IO_ERROR;
+    if (optical_status_ok(status))
+        kind = DS_IO_OK;
+    else if (optical_status_media_removed(status))
+        kind = DS_IO_MEDIA_CHANGED;
+    return (DsOpenAttempt){.status = status, .latency_us = elapsed, .kind = kind};
+}
 
 static uint32_t crc32_update(uint32_t crc, const unsigned char *data, uint32_t bytes)
 {
@@ -436,7 +461,8 @@ static void read_tile(DsReport *report, DsSummary *summary, Reader *reader, Cell
 
 static void run_plan(DsReport *report, DsSummary *summary, Reader *reader, Cell *cells, uint32_t count)
 {
-    uint32_t cursor = 0, opened_file = UINT32_MAX, open_status = 0;
+    uint32_t cursor = 0, opened_file = UINT32_MAX;
+    DsOpenResult open = {0};
     bool handle_open = false;
     bool prepared = false;
     DsSpindleProfile active = DS_SPINDLE_AUTO;
@@ -455,18 +481,27 @@ static void run_plan(DsReport *report, DsSummary *summary, Reader *reader, Cell 
         if (cell->file != opened_file) {
             if (handle_open)
                 optical_close(reader->handle);
-            handle_open = false;
-            if (cancelled(NULL)) {
+            open = ds_open_with_budget(DS_OPEN_BUDGET_US, try_open_file, cancelled, reader);
+            handle_open = open.kind == DS_OPEN_OK;
+            opened_file = cell->file;
+            summary->open_attempts += open.attempts;
+            summary->open_latency_us += open.latency_us;
+            if (open.kind == DS_OPEN_CANCELLED && !open.attempts) {
                 summary->outcome = DS_CANCELLED;
                 break;
             }
-            for (unsigned attempt = 0; attempt <= DS_EXTRA_ATTEMPTS; ++attempt) {
-                open_status = optical_open(reader->path, &reader->handle);
-                if (optical_status_ok(open_status) || optical_status_media_removed(open_status) || cancelled(NULL))
-                    break;
+            lock();
+            if (handle_open) {
+                session.open_failure_streak = 0;
+            } else if (open.kind == DS_OPEN_FAILED || open.kind == DS_OPEN_BUDGET) {
+                ++summary->open_failed_files;
+                if (open.kind == DS_OPEN_BUDGET)
+                    ++summary->open_limited_files;
+                session.open_failed_files = summary->open_failed_files;
+                if (++session.open_failure_streak > summary->open_longest_failure_streak)
+                    summary->open_longest_failure_streak = session.open_failure_streak;
             }
-            handle_open = optical_status_ok(open_status);
-            opened_file = cell->file;
+            unlock();
         }
         if (handle_open) {
             if (cancelled(NULL)) {
@@ -483,18 +518,19 @@ static void run_plan(DsReport *report, DsSummary *summary, Reader *reader, Cell 
             ++cursor;
         } else {
             tile.open_failed = true;
-            tile.open_status = open_status;
-            if (optical_status_media_removed(open_status)) {
+            tile.open_limited = open.kind == DS_OPEN_BUDGET;
+            tile.open_status = open.last_status;
+            if (open.kind == DS_OPEN_MEDIA_CHANGED) {
                 tile.result.stop = DS_STOP_MEDIA_CHANGED;
                 summary->outcome = DS_MEDIA_REMOVED;
-            } else if (cancelled(NULL)) {
+            } else if (open.kind == DS_OPEN_CANCELLED) {
                 tile.result.stop = DS_STOP_CANCELLED;
                 summary->outcome = DS_CANCELLED;
             } else {
                 ++summary->open_failed_blocks;
                 summary->open_failed_bytes += tile.length;
             }
-            ds_report_gap(report, reader->path, tile.offset, tile.length, tile.result.state, &open_status);
+            ds_report_gap(report, reader->path, tile.offset, tile.length, tile.result.state, &open.last_status);
             ds_report_tile(report, reader->path, &tile, NULL);
             record_tile(cell, &tile, summary);
             ++cursor;
@@ -515,10 +551,10 @@ static void run_plan(DsReport *report, DsSummary *summary, Reader *reader, Cell 
             summary->outcome = DS_CANCELLED;
         else if (!session.inventory.complete)
             summary->outcome = DS_INCOMPLETE_INVENTORY;
-        else if (summary->limited_blocks)
-            summary->outcome = DS_PARTIAL_RETRY_BUDGET;
         else if (summary->open_failed_blocks)
             summary->outcome = DS_PARTIAL_FILE_ACCESS;
+        else if (summary->limited_blocks)
+            summary->outcome = DS_PARTIAL_RETRY_BUDGET;
         else
             summary->outcome = DS_COMPLETE;
     }
@@ -662,6 +698,10 @@ bool ds_session_start(DsMode mode, const DiscDriveInfo *drive, DsSpindleProfile 
     session.started_us = 0;
     session.finished_us = 0;
     session.pending_read_start_us = 0;
+    session.pending_open_start_us = 0;
+    session.open_attempt = 0;
+    session.open_failed_files = 0;
+    session.open_failure_streak = 0;
     session.speed_count = 0;
     session.next_speed = 0;
     session.speed_sample_us = 0;
@@ -721,6 +761,15 @@ void ds_session_view(DsView *view, uint32_t selected, uint32_t page_size, bool f
     }
     if (session.pending_read_start_us && now >= session.pending_read_start_us)
         view->pending_read_us = now - session.pending_read_start_us;
+    view->open_failed_files = session.open_failed_files;
+    view->open_failure_streak = session.open_failure_streak;
+    view->open_attempt = session.open_attempt;
+    if (view->open_attempt && session.current_cell < session.cell_count) {
+        const Cell *cell = &session.cells[session.current_cell];
+        snprintf(view->open_file, sizeof view->open_file, "%s", session.inventory.files[cell->file].path);
+        if (now >= session.pending_open_start_us)
+            view->pending_open_us = now - session.pending_open_start_us;
+    }
     view->speed_count = session.speed_count;
     const size_t oldest = (session.next_speed + DS_SPEED_POINTS - session.speed_count) % DS_SPEED_POINTS;
     for (size_t i = 0; i < session.speed_count; ++i)

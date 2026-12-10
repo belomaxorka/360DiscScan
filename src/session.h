@@ -6,12 +6,13 @@
 #include <stdint.h>
 
 #include "drive.h"
+#include "optical.h"
 #include "scan.h"
 #include "spindle_policy.h"
 
 enum {
     DS_REPORT_PATH = 96, DS_SPEED_POINTS = 60, DS_PAGE_CELLS = 750, DS_DISPLAY_PATH = 256,
-    DS_PROFILE_COUNT = 2, DS_RETRY_BUDGET_US = 30000000
+    DS_PROFILE_COUNT = 2, DS_RETRY_BUDGET_US = 30000000, DS_OPEN_BUDGET_US = 30000000
 };
 
 typedef enum { DS_QUICK, DS_FULL, DS_BENCHMARK } DsMode;
@@ -36,7 +37,7 @@ typedef struct {
     uint32_t length;
     DsBlockResult result;
     uint32_t open_status;
-    bool open_failed;
+    bool open_failed, open_limited;
     DsSpindleProfile profile;
 } DsTile;
 
@@ -49,13 +50,15 @@ typedef struct {
     uint32_t selected, page_start, page_cells, page_checked;
     DsSpindleReport spindle;
     uint64_t inventory_bytes, planned_bytes, read_bytes, unread_bytes;
-    uint64_t elapsed_us, pending_read_us;
+    uint64_t elapsed_us, pending_read_us, pending_open_us;
+    uint32_t open_attempt, open_failed_files, open_failure_streak;
     uint32_t recent_bps, speed[DS_SPEED_POINTS];
     size_t speed_count;
     uint32_t worker_status;
     int report_errno;
     char report_path[DS_REPORT_PATH];
     char file[DS_DISPLAY_PATH];
+    char open_file[OPTICAL_PATH_CAPACITY];
     DsTile tile;
     DsBlockState states[DS_PAGE_CELLS];
 } DsView;

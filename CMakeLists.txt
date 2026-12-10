@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(DiscScan VERSION 1.0.0 LANGUAGES C)
+project(DiscScan VERSION 1.0.1 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -12,7 +12,7 @@ if(CMAKE_CROSSCOMPILING)
 
     set(discscan_sources
         src/main.c src/session.c src/report.c src/scan.c src/optical.c src/xex_id.c src/drive.c
-        src/spindle_control.c src/spindle_policy.c src/report_path.c)
+        src/spindle_control.c src/spindle_policy.c src/report_path.c src/open_policy.c)
     file(GLOB discscan_headers RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
     set(build_inputs CMakeLists.txt cmake/xsdk-app-local-log.patch ${discscan_sources} ${discscan_headers})
@@ -36,8 +36,9 @@ else()
     add_executable(test_spindle_policy tests/test_spindle_policy.c src/spindle_policy.c)
     add_executable(test_report_path tests/test_report_path.c src/report_path.c)
     add_executable(test_report tests/test_report.c src/report.c src/xex_id.c)
+    add_executable(test_open_policy tests/test_open_policy.c src/open_policy.c)
     target_compile_definitions(test_report PRIVATE DS_VERSION="${PROJECT_VERSION}" _POSIX_C_SOURCE=200809L)
-    foreach(test_name IN ITEMS test_scan test_xex_id test_spindle_policy test_report_path test_report)
+    foreach(test_name IN ITEMS test_scan test_xex_id test_spindle_policy test_report_path test_report test_open_policy)
         target_include_directories(${test_name} PRIVATE src)
         target_compile_options(${test_name} PRIVATE -Wpedantic)
         add_test(NAME ${test_name} COMMAND ${test_name})
