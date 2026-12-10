@@ -6,15 +6,19 @@
 
 DiscScan читает файлы, доступные через `Dvd:\`, рисует карту проверенных блоков и показывает скорость чтения. Отчёты JSON и CSV сохраняются рядом с приложением. Диск открывается для чтения.
 
-<!-- Hardware screenshots -->
+| Карта чтения | График скорости |
+| --- | --- |
+| ![Карта с 64 проверенными блоками](.github/screenshots/block-map.png) | ![Скорость чтения при сравнении Auto и Full](.github/screenshots/throughput.png) |
+
+Снимки сделаны на Xbox 360 после 64-МиБ сравнения Auto и Full.
 
 ## Запуск
 
 1. Скачайте `default.xex` со [страницы выпусков](https://github.com/belomaxorka/360DiscScan/releases).
-2. Скопируйте его в `Hdd1:\Apps\DiscScan\` на Xbox 360 с поддержкой homebrew. Вставьте диск.
-3. В Aurora откройте **Back → File Manager**, выберите `default.xex` и нажмите **A**.
+2. Сохраните файл в отдельной папке на флешке, которую видит Aurora. Оставьте его там для запуска с USB или скопируйте папку через файловый менеджер Aurora на жёсткий диск, например в `Hdd1:\Apps\DiscScan\`. Файл также можно перенести на HDD обычным FTP-клиентом.
+3. Вставьте DVD. В Aurora откройте **Back → File Manager**, выберите `default.xex` в нужной папке и нажмите **A**.
 
-Проверка на железе проводилась на RGH-консоли с запуском из Aurora. Отдельный `raw_probe.xex` читает контрольные секторы и записывает результат в `Reports/raw_probe.txt`. [Отчёт о проверке](docs/hardware-tests.md)
+Для запуска нужна Xbox 360 с поддержкой homebrew. Для сохранения отчётов папка приложения должна быть доступна на запись. [Отчёт о проверке](docs/hardware-tests.md)
 
 | Кнопка | Действие |
 | --- | --- |
@@ -48,10 +52,8 @@ DiscScan читает файлы, доступные через `Dvd:\`, рис�
 
 ## Сборка
 
-Проект использует открытый [xsdk](https://github.com/xenosworks/xsdk) на закреплённой ревизии для Debian 13 и Debian в WSL2. Скрипт `tools/build.sh` запускает тесты и собирает `default.xex` и `raw_probe.xex`. [Установка инструментов и команды сборки](README.md#building)
-
-[FTP-утилита для Aurora](tools/aurora_ftp.py) умеет сверять размер и CRC загруженного файла, запускать проверку и скачивать её отчёты.
+Проект собирается в Debian 13 или Debian в WSL2 через CMake и открытый xsdk на закреплённой ревизии. [Установка зависимостей и команды сборки](README.md#building)
 
 ## Лицензия и источники
 
-Проект распространяется по [лицензии MIT](LICENSE). Запрос модели и ревизии DVD-привода основан на коде [360Health](https://github.com/belomaxorka/360Health/tree/60439f2460d64b1de4c2f178c3d11837f24a38b9). Спасибо разработчикам xsdk, Omni360, xkelib и Xenia за открытые исходники и документацию. [Лицензия 360Health](LICENSE-360Health.txt) · [Лицензия xsdk](LICENSE-xsdk.txt) · [Уведомления xsdk](THIRD_PARTY_NOTICES-xsdk.md)
+Проект распространяется по лицензии MIT. Для запроса модели и ревизии привода используется код 360Health, его авторы указаны в общей лицензии. Спасибо разработчикам xsdk, Omni360, xkelib и Xenia за открытые исходники и документацию. [Лицензия MIT](LICENSE) · [360Health](https://github.com/belomaxorka/360Health/tree/60439f2460d64b1de4c2f178c3d11837f24a38b9) · [Лицензия xsdk](LICENSE-xsdk.txt) · [Уведомления xsdk](THIRD_PARTY_NOTICES-xsdk.md)

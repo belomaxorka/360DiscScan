@@ -3,13 +3,11 @@
 #include "xsdk/log.h"
 #include "xsdk/present.h"
 #include "xsdk/text.h"
-#include "xsdk/thread.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 
 #ifndef DS_BUILD_ID
 #define DS_BUILD_ID "local"
@@ -34,8 +32,6 @@ typedef struct {
     uint16_t buttons;
     bool left_trigger, right_trigger;
 } Pad;
-
-typedef enum { AUTO_NONE, AUTO_QUICK, AUTO_FULL, AUTO_CANCEL, AUTO_BENCHMARK } AutoTest;
 
 static Screen make_screen(uint32_t width, uint32_t height)
 {
@@ -371,16 +367,9 @@ static void move_selection(Screen *screen, const DsView *view, uint16_t pressed,
     screen->selected = (uint32_t)selected;
 }
 
-static void check_auto_cancel(AutoTest test, const DsView *view)
-{
-    if (test == AUTO_CANCEL && view->phase == DS_READING && view->elapsed_us >= UINT64_C(5000000))
-        ds_session_cancel();
-}
-
-static void run_screen(Screen screen, AutoTest test)
+static void run_screen(Screen screen)
 {
     bool drive_page = false;
-    screen.graph = test == AUTO_BENCHMARK;
     Pad held = { 0 };
     const uint32_t visible = screen.columns * screen.rows;
     for (;;) {
@@ -390,8 +379,6 @@ static void run_screen(Screen screen, AutoTest test)
         const Pad pad = input();
         const uint16_t pressed = (uint16_t)(pad.buttons & ~held.buttons);
         const bool running = ds_session_running();
-        if (!running && test != AUTO_NONE)
-            break;
         if (pressed & (INPUT_GAMEPAD_B | INPUT_GAMEPAD_BACK)) {
             if (running)
                 ds_session_cancel();
@@ -443,7 +430,6 @@ static void run_screen(Screen screen, AutoTest test)
                 ds_session_view(&view, screen.selected, visible, false);
         }
         held = pad;
-        check_auto_cancel(test, &view);
         uint32_t address;
         const NTSTATUS status = xsdk_present_begin(&address, 1000);
         if (!NT_SUCCESS(status)) {
@@ -464,43 +450,10 @@ static void run_screen(Screen screen, AutoTest test)
     }
 }
 
-static AutoTest automatic_test(void)
-{
-    if (unlink("game:/smoke.once") == 0)
-        return AUTO_QUICK;
-    if (unlink("game:/full.once") == 0)
-        return AUTO_FULL;
-    if (unlink("game:/cancel.once") == 0)
-        return AUTO_CANCEL;
-    if (unlink("game:/bench.once") == 0)
-        return AUTO_BENCHMARK;
-    return AUTO_NONE;
-}
-
-static void start_automatic_test(AutoTest test)
-{
-    DiscDriveInfo drive = { 0 };
-    if (test == AUTO_FULL) {
-        (void)disc_drive_begin(ds_now_us() / 1000);
-        drive = disc_drive_poll(ds_now_us() / 1000);
-        while (drive.state == DISC_DRIVE_RUNNING) {
-            xsdk_thread_sleep(33);
-            drive = disc_drive_poll(ds_now_us() / 1000);
-        }
-    }
-    const DsMode mode = test == AUTO_BENCHMARK ? DS_BENCHMARK : (test == AUTO_QUICK ? DS_QUICK : DS_FULL);
-    const DsSpindleProfile profile = test == AUTO_BENCHMARK || test == AUTO_CANCEL
-        ? DS_SPINDLE_PROFILE_4 : DS_SPINDLE_AUTO;
-    (void)ds_session_start(mode, &drive, profile);
-}
-
 int main(void)
 {
     xsdk_log_write("DiscScan build " DS_BUILD_ID);
     ds_session_init();
-    const AutoTest test = automatic_test();
-    if (test != AUTO_NONE)
-        start_automatic_test(test);
     const NTSTATUS gpu = xsdk_gpu_open();
     if (NT_SUCCESS(gpu)) {
         uint32_t width = 0, height = 0;
@@ -510,7 +463,7 @@ int main(void)
             if (NT_SUCCESS(text)) {
                 Screen screen = make_screen(width, height);
                 if (screen.rows && screen.columns)
-                    run_screen(screen, test);
+                    run_screen(screen);
                 xsdk_text_close();
             } else {
                 xsdk_log_write("text open NTSTATUS 0x%08X", (unsigned)text);
@@ -523,14 +476,8 @@ int main(void)
     } else {
         xsdk_log_write("GPU open NTSTATUS 0x%08X", (unsigned)gpu);
     }
-    if (test == AUTO_NONE && ds_session_running())
+    if (ds_session_running())
         ds_session_cancel();
-    while (test == AUTO_CANCEL && ds_session_running()) {
-        DsView view;
-        ds_session_view(&view, 0, 0, false);
-        check_auto_cancel(test, &view);
-        xsdk_thread_sleep(33);
-    }
     ds_session_dispose();
     return 0;
 }

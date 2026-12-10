@@ -23,11 +23,9 @@ jobs:
           cmake -S . -B build/host -G Ninja
           cmake --build build/host
           ctest --test-dir build/host --output-on-failure
-      - name: Run FTP tool tests
-        run: python3 -B -m unittest discover -s tests -p 'test_*.py'
 
   build:
-    name: Build Xbox 360 XEX files
+    name: Build Xbox 360 XEX
     runs-on: ubuntu-24.04
     container: debian:trixie
     defaults:
@@ -43,7 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Confirm the tag matches both XEX versions
+      - name: Confirm the tag matches the XEX version
         if: github.ref_type == 'tag'
         run: |
           if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -51,13 +49,11 @@ jobs:
             exit 1
           fi
           expected="${GITHUB_REF_NAME#v}.0"
-          for target in default raw_probe; do
-            version=$(sed -nE "s/^[[:space:]]*xsdk_add_xex\(${target}[[:space:]].*[[:space:]]VERSION[[:space:]]+([0-9.]+)[[:space:]]*\).*/\1/p" CMakeLists.txt)
-            if [[ "$version" != "$expected" ]]; then
-              echo "::error file=CMakeLists.txt::$target VERSION must be $expected for this tag (found '$version')."
-              exit 1
-            fi
-          done
+          version=$(sed -nE 's/^[[:space:]]*xsdk_add_xex\(default[[:space:]].*[[:space:]]VERSION[[:space:]]+([0-9.]+)[[:space:]]*\).*/\1/p' CMakeLists.txt)
+          if [[ "$version" != "$expected" ]]; then
+            echo "::error file=CMakeLists.txt::default VERSION must be $expected for this tag (found '$version')."
+            exit 1
+          fi
       - name: Check out pinned xsdk
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,15 +75,23 @@ jobs:
             tail -n 150 /tmp/xsdk-gcc-build.log
             exit 1
           fi
-      - name: Build and verify XEX files
+      - name: Prepare xsdk and build DiscScan
         run: |
-          XSDK_REPO="$GITHUB_WORKSPACE/xsdk" XSDK_TOOLCHAIN="$GITHUB_WORKSPACE/xsdk-gcc" \
-            bash tools/build.sh
+          sdk="$PWD/build/xsdk"
+          mkdir -p "$sdk"
+          git -C xsdk archive HEAD | tar -xm -C "$sdk"
+          patch --batch -d "$sdk" -p1 < cmake/xsdk-app-local-log.patch
+          make -C "$sdk" -j"$(nproc)" build/libxsdk.a TOOLCHAIN="$GITHUB_WORKSPACE/xsdk-gcc/bin/powerpc-xsdk-elf-"
+          cmake -S . -B build/xbox -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$sdk/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$GITHUB_WORKSPACE/xsdk-gcc" -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build/xbox
+
           mkdir dist
-          install -m 0644 build/xbox/default.xex build/xbox/raw_probe.xex dist/
+          install -m 0644 build/xbox/default.xex dist/
           cd dist
-          sha256sum default.xex raw_probe.xex > SHA256SUMS
-      - name: Upload XEX artifacts
+          sha256sum default.xex > SHA256SUMS
+      - name: Upload XEX artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: 360DiscScan-xex
@@ -108,7 +112,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Download the tested binaries
+      - name: Download the tested build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: 360DiscScan-xex
@@ -117,17 +121,17 @@ jobs:
         run: |
           (cd dist && sha256sum --check SHA256SUMS)
           package="$RUNNER_TEMP/package"
-          mkdir -p "$package/360DiscScan/docs" "$package/360DiscScan/tools"
-          cp dist/default.xex dist/raw_probe.xex README.md README.ru.md CHANGELOG.md \
-            LICENSE LICENSE-360Health.txt LICENSE-xsdk.txt THIRD_PARTY_NOTICES-xsdk.md "$package/360DiscScan/"
+          mkdir -p "$package/360DiscScan/docs"
+          cp dist/default.xex README.md README.ru.md CHANGELOG.md \
+            LICENSE LICENSE-xsdk.txt THIRD_PARTY_NOTICES-xsdk.md "$package/360DiscScan/"
           cp docs/hardware-tests.md "$package/360DiscScan/docs/"
-          cp tools/aurora_ftp.py "$package/360DiscScan/tools/"
-          if [[ -d docs/screenshots ]]; then
-            cp -R docs/screenshots "$package/360DiscScan/docs/"
+          if [[ -d .github/screenshots ]]; then
+            mkdir -p "$package/360DiscScan/.github"
+            cp -R .github/screenshots "$package/360DiscScan/.github/"
           fi
           archive="360DiscScan-$GITHUB_REF_NAME.zip"
           (cd "$package" && python3 -m zipfile -c "$GITHUB_WORKSPACE/dist/$archive" 360DiscScan)
-          (cd dist && sha256sum "$archive" default.xex raw_probe.xex > SHA256SUMS)
+          (cd dist && sha256sum "$archive" default.xex > SHA256SUMS)
 
           awk -v version="${GITHUB_REF_NAME#v}" '
             /^## / {
@@ -147,8 +151,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          assets=(dist/"360DiscScan-$GITHUB_REF_NAME.zip" dist/default.xex dist/raw_probe.xex
-            dist/SHA256SUMS LICENSE LICENSE-360Health.txt LICENSE-xsdk.txt THIRD_PARTY_NOTICES-xsdk.md)
+          assets=(dist/"360DiscScan-$GITHUB_REF_NAME.zip" dist/default.xex
+            dist/SHA256SUMS LICENSE LICENSE-xsdk.txt THIRD_PARTY_NOTICES-xsdk.md)
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null); then
             if [[ "$draft" == false ]]; then
               echo "$GITHUB_REF_NAME is already published."

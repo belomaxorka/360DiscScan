@@ -11,15 +11,19 @@
 
 DiscScan reads files available through `Dvd:\`, maps the results, and measures how quickly bytes reach the application. It saves JSON and CSV reports beside the XEX for comparison on a PC. Disc data is opened read-only.
 
-<!-- Hardware screenshots -->
+| Block map | Throughput graph |
+| --- | --- |
+| ![Block map showing 64 checked blocks](.github/screenshots/block-map.png) | ![Throughput during an Auto and Full comparison](.github/screenshots/throughput.png) |
+
+Captured on Xbox 360 after a 64 MiB Auto and Full comparison.
 
 ## Install
 
 1. Download `default.xex` from [Releases](https://github.com/belomaxorka/360DiscScan/releases).
-2. Copy it to `Hdd1:\Apps\DiscScan\` on an Xbox 360 that can run homebrew. Insert a disc.
-3. In Aurora, open **Back → File Manager**, select `default.xex`, and press **A**.
+2. Put the file in its own folder on a USB drive that Aurora can see. Leave it there for USB launch or use Aurora’s file manager to copy the folder to the console, for example to `Hdd1:\Apps\DiscScan\`. An FTP client is another way to copy the file to the HDD.
+3. Insert the DVD. In Aurora, open **Back → File Manager**, select `default.xex` in the folder you chose, and press **A**.
 
-Hardware tests ran on an RGH console launched from Aurora. The optional `raw_probe.xex` runs separately and records sample sector reads in `Reports/raw_probe.txt`. [Hardware results](docs/hardware-tests.md)
+DiscScan requires an Xbox 360 that can run homebrew. The application folder must be writable to save reports. [Hardware results](docs/hardware-tests.md)
 
 | Button | Action |
 | --- | --- |
@@ -53,7 +57,7 @@ Each scan saves a `summary.json` and `blocks.csv` in its own folder under `Repor
 
 ## Building
 
-Build on Debian 13 or Debian under WSL2. The build pins [xsdk](https://github.com/xenosworks/xsdk/tree/9e6de98f6b5d737bce0fecd2864edae94bdd2637) and uses GCC 15.3.0, binutils 2.47, and newlib 4.6.0.20260123. The open toolchain builds both XEX files.
+Build on Debian 13 or Debian in WSL2. The project uses a pinned version of xsdk with GCC 15.3.0, binutils 2.47, and newlib 4.6.0.20260123. [xsdk source](https://github.com/xenosworks/xsdk/tree/9e6de98f6b5d737bce0fecd2864edae94bdd2637)
 
 ```bash
 sudo apt-get update
@@ -69,20 +73,26 @@ git -C "$deps/xsdk" fetch --depth 1 https://github.com/xenosworks/xsdk.git "$xsd
 git -C "$deps/xsdk" checkout --detach "$xsdk_ref"
 PREFIX="$deps/xsdk-gcc" WORK=/tmp/xsdk-gcc-work \
   JOBS="$(nproc)" bash "$deps/xsdk/tools/toolchain/build.sh"
-XSDK_REPO="$deps/xsdk" XSDK_TOOLCHAIN="$deps/xsdk-gcc" bash tools/build.sh
+
+sdk="$PWD/build/xsdk"
+mkdir -p "$sdk"
+git -C "$deps/xsdk" archive "$xsdk_ref" | tar -xm -C "$sdk"
+patch --batch -d "$sdk" -p1 < cmake/xsdk-app-local-log.patch
+make -C "$sdk" -j"$(nproc)" build/libxsdk.a TOOLCHAIN="$deps/xsdk-gcc/bin/powerpc-xsdk-elf-"
+cmake -S . -B build/xbox -G Ninja -DCMAKE_TOOLCHAIN_FILE="$sdk/cmake/xsdk.cmake" \
+  -DXSDK_TOOLCHAIN="$deps/xsdk-gcc" -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build/xbox
+sha256sum build/xbox/default.xex
 ```
 
-`tools/build.sh` runs the C tests, builds `build/xbox/default.xex` and `build/xbox/raw_probe.xex`, and prints their SHA-256 checksums. Use `WORK=/tmp/xsdk-gcc-work` as in GitHub Actions to match the newlib source paths embedded in the XEX files. With a native compiler, run the tests without an Xbox toolchain:
+Use `WORK=/tmp/xsdk-gcc-work` to match the newlib source paths in the GitHub Actions build. The PC tests run with a native C compiler:
 
 ```bash
 cmake -S . -B build/host -G Ninja
 cmake --build build/host
 ctest --test-dir build/host --output-on-failure
-python3 -m unittest discover -s tests -p 'test_aurora_ftp.py'
 ```
-
-The optional [Aurora FTP helper](tools/aurora_ftp.py) can verify a transfer, launch a test, and fetch and validate reports.
 
 ## Credits and license
 
-360DiscScan is distributed under the [MIT license](LICENSE). Drive identification builds on [360Health](https://github.com/belomaxorka/360Health/tree/60439f2460d64b1de4c2f178c3d11837f24a38b9). Thanks to xsdk, Omni360, cOz’s xkelib, and Xenia for their public code and documentation. [360Health license](LICENSE-360Health.txt) · [xsdk license](LICENSE-xsdk.txt) · [xsdk third-party notices](THIRD_PARTY_NOTICES-xsdk.md)
+360DiscScan is distributed under the MIT license. Drive identification uses code from 360Health, credited in the project license. Thanks to xsdk, Omni360, cOz’s xkelib, and Xenia for their public code and documentation. [MIT license](LICENSE) · [360Health](https://github.com/belomaxorka/360Health/tree/60439f2460d64b1de4c2f178c3d11837f24a38b9) · [xsdk license](LICENSE-xsdk.txt) · [xsdk third-party notices](THIRD_PARTY_NOTICES-xsdk.md)

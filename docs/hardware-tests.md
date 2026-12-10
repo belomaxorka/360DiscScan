@@ -1,8 +1,6 @@
 # Hardware test notes
 
-The tests below ran on one RGH Xbox 360 started from Aurora using a retail GTA V Install Disc. The build IDs identify the binaries used for each run. Media IDs and drive firmware strings describe what the disc and drive reported.
-
-The two GitHub Actions builds of these sources produced matching XEX checksums. The local toolchain used for the tests below was built in a different directory. Its newlib assertion strings carry that build path, so the locally tested XEX checksums differ from the GitHub artifacts.
+The GTA V tests ran on an RGH Xbox 360 started from Aurora using a retail GTA V Install Disc. The build IDs identify the binaries used for each run. Media IDs and drive firmware strings describe what the disc and drive reported.
 
 ## Spindle profile comparison
 
@@ -37,6 +35,10 @@ Build `ce5bd99b7025` scanned the mounted file tree. It read all **8,487,269,831 
 
 Probe build `a19578f62761` opened the optical device and matched three 2,048-byte samples against mounted `Dvd:\default.xex`. It also completed a sample beyond the 4 GiB boundary. The matching samples used device-relative logical block addresses. Physical layer geometry remained unknown.
 
+## README screenshots
+
+Capture build `4d553dc363ee` ran from Aurora at 640 × 480. The DVD reported title ID `5454087D` and media ID `32400DC0`. The comparison read both 32 MiB windows in 64 requests without retries or unread bytes. The Full request and subsequent return to Quiet both returned `0x00000000`.
+
 ## Test coverage
 
-This evidence covers RGH launch with Aurora, one disc, read and spindle command results, cancellation, and report creation. Drive-internal retries and physical RPM remain unmeasured. USB launch and other console, drive, firmware, or disc combinations remain unverified.
+This evidence covers RGH launch with Aurora, read and spindle command results, cancellation, and report creation. Drive-internal retries and physical RPM remain unmeasured. USB launch and other console, drive, or firmware combinations remain unverified.
