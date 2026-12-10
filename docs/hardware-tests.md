@@ -37,7 +37,20 @@ Probe build `a19578f62761` opened the optical device and matched three 2,048-byt
 
 ## README screenshots
 
-Capture build `4d553dc363ee` ran from Aurora at 640 × 480. The DVD reported title ID `5454087D` and media ID `32400DC0`. The comparison read both 32 MiB windows in 64 requests without retries or unread bytes. The Full request and subsequent return to Quiet both returned `0x00000000`.
+Capture build `47af93aae872` (v0.1.2) ran from Aurora at 640 × 480. The DVD reported title ID `5454087D` and media ID `32400DC0`. The comparison read both 32 MiB windows without unread or unchecked bytes. The Full request and subsequent return to Quiet both returned `0x00000000`.
+
+## Targeted reads on a scratched DVD
+
+Two diagnostic builds of v0.1.2 ran the release read and retry logic on selected ranges of the DVD with title ID `5454087D` and media ID `32400DC0`. Each pass selected two 1 MiB file ranges that had taken part in the earlier scan. The drive was set to Fast for both passes.
+
+| File | Offset | Result | Requests | Read time |
+| --- | ---: | --- | ---: | ---: |
+| `m02_collector.sds` | 0 | Yellow | 2 | 7.44 s |
+| `arkulisa.sds` | 5 MiB | Green | 1 | 0.26 s |
+| `fmv1406_d.sds` | 0 | Green | 1 | 0.43 s |
+| `GP_0701_music.fsb` | 1 MiB | Yellow | 2 | 8.58 s |
+
+All four ranges were fully readable in these passes. The 30-second budget was exercised in host tests with controlled read results. Those cases cover slow success, exhausted retries with an unchecked remainder, confirmed unread bytes alongside an unchecked remainder, cancellation, and a change of disc.
 
 ## Test coverage
 

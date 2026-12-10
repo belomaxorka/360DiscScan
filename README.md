@@ -15,7 +15,7 @@ DiscScan reads files available through `Dvd:\`, maps the results, and measures h
 | --- | --- |
 | ![Block map showing 64 checked blocks](.github/screenshots/block-map.png) | ![Throughput during an Auto and Full comparison](.github/screenshots/throughput.png) |
 
-Captured on Xbox 360 after a 64 MiB Auto and Full comparison.
+360DiscScan v0.1.2, captured on Xbox 360 after a 64 MiB Auto and Full comparison.
 
 ## Install
 
