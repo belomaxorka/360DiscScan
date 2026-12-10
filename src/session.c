@@ -33,7 +33,7 @@ typedef struct {
     bool drive_request_busy;
     OpticalInventory inventory;
     Cell *cells;
-    uint32_t cell_count, shown_files;
+    uint32_t cell_count, current_cell, shown_files;
     DsSpindleProfile profile;
     DsSpindleReport spindle;
     uint64_t inventory_bytes, planned_bytes, read_bytes, unread_bytes;
@@ -431,6 +431,9 @@ static void run_plan(DsReport *report, DsSummary *summary, Reader *reader, Cell 
             summary->outcome = DS_CANCELLED;
             break;
         }
+        lock();
+        session.current_cell = cursor;
+        unlock();
         Cell *cell = &cells[cursor];
         DsTile tile = cell->tile;
         reader->path = session.inventory.files[cell->file].path;
@@ -628,6 +631,7 @@ bool ds_session_start(DsMode mode, const DiscDriveInfo *drive, DsSpindleProfile 
     session.report_path[0] = 0;
     session.report_errno = 0;
     session.cell_count = 0;
+    session.current_cell = 0;
     session.shown_files = 0;
     session.inventory_bytes = 0;
     session.planned_bytes = 0;
@@ -668,7 +672,7 @@ void ds_session_cancel(void)
     atomic_store_explicit(&session.cancel, true, memory_order_release);
 }
 
-void ds_session_view(DsView *view, uint32_t selected, uint32_t page_start, uint32_t page_count)
+void ds_session_view(DsView *view, uint32_t selected, uint32_t page_size, bool follow)
 {
     memset(view, 0, sizeof *view);
     const uint64_t now = ds_now_us();
@@ -698,12 +702,25 @@ void ds_session_view(DsView *view, uint32_t selected, uint32_t page_start, uint3
         view->speed[i] = session.speed[(oldest + i) % DS_SPEED_POINTS];
     if (session.speed_count)
         view->recent_bps = view->speed[session.speed_count - 1];
-    if (selected < session.cell_count) {
+    if (page_size > DS_PAGE_CELLS)
+        page_size = DS_PAGE_CELLS;
+    if (page_size && session.cell_count) {
+        if (follow)
+            selected = session.current_cell;
+        if (selected >= session.cell_count)
+            selected = session.cell_count - 1;
+        view->selected = selected;
         const Cell *cell = &session.cells[selected];
         view->tile = cell->tile;
         snprintf(view->file, sizeof view->file, "%s", session.inventory.files[cell->file].path);
+        view->page_start = selected / page_size * page_size;
+        const uint32_t remaining = session.cell_count - view->page_start;
+        view->page_cells = remaining < page_size ? remaining : page_size;
+        for (uint32_t i = 0; i < view->page_cells; ++i) {
+            const DsBlockState state = session.cells[view->page_start + i].tile.result.state;
+            view->states[i] = state;
+            view->page_checked += state != DS_GRAY;
+        }
     }
-    for (uint32_t i = 0; i < page_count && i < DS_PAGE_CELLS && page_start + i < session.cell_count; ++i)
-        view->states[i] = session.cells[page_start + i].tile.result.state;
     unlock();
 }

@@ -25,9 +25,9 @@ static const uint32_t tile_colors[] = { 0xff627182, 0xff68da8f, 0xffffce66, 0xff
 
 typedef struct {
     uint32_t width, height, columns, rows, selected;
-    int32_t left, right, top, bottom, grid_y, detail_y;
+    int32_t left, right, top, bottom, grid_y, detail_y, page_status_x;
     DsSpindleProfile spindle_profile;
-    bool graph, compact;
+    bool graph, compact, follow;
 } Screen;
 
 typedef struct {
@@ -41,11 +41,16 @@ static Screen make_screen(uint32_t width, uint32_t height)
 {
     const bool compact = height < 600;
     Screen screen = {
-        .width = width, .height = height, .compact = compact, .spindle_profile = DS_SPINDLE_AUTO,
+        .width = width, .height = height, .compact = compact, .follow = true, .spindle_profile = DS_SPINDLE_AUTO,
         .left = (int32_t)(width / 12), .right = (int32_t)(width - width / 12),
         .top = (int32_t)(height / 12), .bottom = (int32_t)(height - height / 12)
     };
     screen.grid_y = screen.top + (compact ? 132 : 152);
+    screen.page_status_x = screen.left;
+    if (screen.right - screen.left >= 900)
+        screen.page_status_x += 450;
+    else
+        screen.grid_y += 20;
     screen.detail_y = screen.bottom - 128;
     screen.columns = (uint32_t)(screen.right - screen.left) / 30;
     if (screen.detail_y > screen.grid_y)
@@ -129,12 +134,11 @@ static const char *phase_name(const DsView *view)
     return "";
 }
 
-static void draw_map(const Screen *screen, const DsView *view, uint32_t page)
+static void draw_map(const Screen *screen, const DsView *view)
 {
-    if (!view->cells)
+    if (!view->page_cells)
         return;
-    const uint32_t visible = screen->columns * screen->rows;
-    const uint32_t count = view->cells - page < visible ? view->cells - page : visible;
+    const uint32_t count = view->page_cells;
     for (uint32_t row = 0; row * screen->columns < count; ++row) {
         const uint32_t begin = row * screen->columns;
         const uint32_t cells = count - begin < screen->columns ? count - begin : screen->columns;
@@ -157,7 +161,7 @@ static void draw_map(const Screen *screen, const DsView *view, uint32_t page)
                 xsdk_text_draw(screen->left, y, 1, tile_colors[state], glyphs);
         }
     }
-    const uint32_t position = screen->selected - page;
+    const uint32_t position = view->selected - view->page_start;
     xsdk_text_draw(screen->left + (int32_t)(position % screen->columns) * 30 + 20,
                    screen->grid_y + (int32_t)(position / screen->columns) * 24, 1, INK, "<");
 }
@@ -214,7 +218,7 @@ static void draw_detail(const Screen *screen, const DsView *view)
         }
         const DsBlockResult *result = &view->tile.result;
         line(screen, x, y + 20, 1, MUTED, "#%" PRIu32 "  Offset %" PRIu64 "  Length %" PRIu32,
-             screen->selected + 1, view->tile.offset, view->tile.length);
+             view->selected + 1, view->tile.offset, view->tile.length);
         if (view->tile.open_failed)
             line(screen, x, y + 40, 1, tile_colors[DS_RED], "Open NTSTATUS 0x%08" PRIX32, view->tile.open_status);
         else if (result->attempts) {
@@ -301,8 +305,7 @@ static void draw_spindle(const Screen *screen, const DsSpindleReport *spindle, i
     }
 }
 
-static void draw(const Screen *screen, const DsView *view, uint32_t page,
-                 const DiscDriveInfo *drive, bool drive_page)
+static void draw(const Screen *screen, const DsView *view, const DiscDriveInfo *drive, bool drive_page)
 {
     const int32_t x = screen->left, y = screen->top;
     const int32_t body = y + (screen->compact ? 24 : 43);
@@ -319,19 +322,25 @@ static void draw(const Screen *screen, const DsView *view, uint32_t page,
         draw_speed(screen, view);
         draw_detail(screen, view);
     } else {
-        if (view->cells) {
+        if (view->page_cells) {
+            const uint32_t page_size = screen->columns * screen->rows;
+            const int32_t status_y = screen->grid_y - (screen->page_status_x == x ? 40 : 20);
+            line(screen, screen->page_status_x, status_y, 1, INK,
+                 "Page %" PRIu32 "/%" PRIu32 " | Checked %" PRIu32 "/%" PRIu32 " | %s",
+                 view->page_start / page_size + 1, (view->cells - 1) / page_size + 1,
+                 view->page_checked, view->page_cells, screen->follow ? "Follow" : "Manual");
             line(screen, x, screen->grid_y - 20, 1, tile_colors[DS_GREEN], BLOCK " First");
             line(screen, x + 90, screen->grid_y - 20, 1, tile_colors[DS_YELLOW], BLOCK " Recovered");
             line(screen, x + 220, screen->grid_y - 20, 1, tile_colors[DS_RED], BLOCK " Unread");
             line(screen, x + 330, screen->grid_y - 20, 1, tile_colors[DS_GRAY], BLOCK " Pending");
         }
-        draw_map(screen, view, page);
+        draw_map(screen, view);
         draw_detail(screen, view);
     }
     if (view->phase == DS_SPINDLE || view->phase == DS_INVENTORY ||
         view->phase == DS_READING || view->phase == DS_SAVING) {
-        line(screen, x, screen->bottom - 31, 1, MUTED, "B Cancel   RB %s   D-pad Select   LT/RT Page",
-             screen->graph ? "Map" : "Speed");
+        line(screen, x, screen->bottom - 31, 1, MUTED, "%s",
+             screen->graph ? "B Cancel   RB Map" : "B Cancel   RB Speed   D-pad Select   LT/RT Page");
     } else {
         line(screen, x, screen->bottom - 44, 1, MUTED, "A Quick  X Full  Start Compare  Y Drive  B Exit");
         line(screen, x, screen->bottom - 23, 1, MUTED, "LB Profile %s  RB %s  D-pad  LT/RT Page",
@@ -412,23 +421,29 @@ static void run_screen(Screen screen, AutoTest test)
                 screen.graph = true;
             drive_page = false;
             screen.selected = 0;
+            screen.follow = true;
         }
         if (pressed & INPUT_GAMEPAD_RIGHT_SHOULDER) {
             if (!drive_page)
                 screen.graph = !screen.graph;
             drive_page = false;
         }
-        const uint32_t before = screen.selected;
-        uint32_t page = before / visible * visible;
-        ds_session_view(&view, screen.selected, page, visible);
-        move_selection(&screen, &view, pressed, pad.left_trigger && !held.left_trigger,
-                       pad.right_trigger && !held.right_trigger);
+        const uint16_t arrows = INPUT_GAMEPAD_DPAD_LEFT | INPUT_GAMEPAD_DPAD_RIGHT |
+                                INPUT_GAMEPAD_DPAD_UP | INPUT_GAMEPAD_DPAD_DOWN;
+        const bool back = pad.left_trigger && !held.left_trigger;
+        const bool ahead = pad.right_trigger && !held.right_trigger;
+        const bool navigate = !drive_page && !screen.graph && ((pressed & arrows) || back || ahead);
+        if (navigate)
+            screen.follow = false;
+        ds_session_view(&view, screen.selected, visible, screen.follow);
+        screen.selected = view.selected;
+        if (navigate) {
+            move_selection(&screen, &view, pressed, back, ahead);
+            if (screen.selected != view.selected)
+                ds_session_view(&view, screen.selected, visible, false);
+        }
         held = pad;
-        const uint32_t desired = screen.selected / visible * visible;
-        if (screen.selected != before)
-            ds_session_view(&view, screen.selected, desired, visible);
         check_auto_cancel(test, &view);
-        page = desired;
         uint32_t address;
         const NTSTATUS status = xsdk_present_begin(&address, 1000);
         if (!NT_SUCCESS(status)) {
@@ -442,7 +457,7 @@ static void run_screen(Screen screen, AutoTest test)
         xsdk_gpu_set_resolve_clears(true, false);
         xsdk_gpu_resolve(address, screen.width, screen.height, BACKGROUND);
         xsdk_gpu_set_target(screen.width, screen.height);
-        draw(&screen, &view, page, &drive, drive_page);
+        draw(&screen, &view, &drive, drive_page);
         xsdk_gpu_set_resolve_clears(false, false);
         xsdk_gpu_resolve(address, screen.width, screen.height, BACKGROUND);
         xsdk_present_end();
@@ -512,7 +527,7 @@ int main(void)
         ds_session_cancel();
     while (test == AUTO_CANCEL && ds_session_running()) {
         DsView view;
-        ds_session_view(&view, 0, 0, 0);
+        ds_session_view(&view, 0, 0, false);
         check_auto_cancel(test, &view);
         xsdk_thread_sleep(33);
     }

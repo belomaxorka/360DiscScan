@@ -28,7 +28,7 @@ Hardware tests ran on an RGH console launched from Aurora. The optional `raw_pro
 | **LB** | Cycle through Auto, Quiet, Slow, Fast, and Full between runs. |
 | **Start** | Compare Auto with the selected profile, or with Full when Auto is selected. |
 | **RB** | Switch between the block map and the throughput graph. |
-| **D-pad**, **LT / RT** | Select a block and page through the map. |
+| **D-pad**, **LT / RT** | Select a block or change pages. Manual navigation pauses map following until the next scan. |
 | **Y** | Show the DVD drive model and reported firmware revision. Press **Y** again to query the drive. |
 | **B / Back** | Cancel a run, go back, or exit. Cancellation waits for the current I/O request before saving. |
 
@@ -42,6 +42,8 @@ Hardware tests ran on an RGH console launched from Aurora. The optional `raw_pro
 | Gray | The block has yet to reach a verdict. |
 
 During a full scan, each square represents up to **1 MiB** within one file. The last square of a file can be smaller. The 1 MiB limit is fixed in this release. DiscScan retries failed requests and narrows unresolved ranges to **64 KiB** and then **4 KiB** within the same square where possible. Drive and kernel retries, error correction, and actual spindle RPM are outside the application’s measurements.
+
+A map page shows a screenful of consecutive squares. It can contain several files or continue the same large file across pages. The path below the grid belongs to the selected square. Each new scan follows the current block by default. **Checked** on the map counts green, yellow, and red squares on the displayed page.
 
 **Auto** leaves the spindle profile under system control. A fixed profile is requested through XAM before reading. DiscScan requests **Quiet** after a fixed-profile run, including cancellation. The report records both command results. The fixed profile has the same 1 MiB request limit as Auto. [XAM export table](https://github.com/xenia-project/xenia/blob/master/src/xenia/kernel/xam/xam_table.inc) · [Omni360 drive control](https://github.com/JustGillin/omni360/blob/25363d32bd1cb18421f3ed6cc7652aba858e4f4a/src/DiscWorker.cpp#L30-L76)
 

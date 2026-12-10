@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Follow the current scan block on the map by default, show page progress, and keep the selected page when browsing manually.
+
 ## 0.1.0
 
 - Add quick and full DVD file scans, a block map, a throughput graph, and JSON and CSV reports.

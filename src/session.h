@@ -45,6 +45,7 @@ typedef struct {
     DsOutcome outcome;
     bool cancelling;
     uint32_t cells, files;
+    uint32_t selected, page_start, page_cells, page_checked;
     DsSpindleReport spindle;
     uint64_t inventory_bytes, planned_bytes, read_bytes, unread_bytes;
     uint64_t elapsed_us;
@@ -62,7 +63,7 @@ uint64_t ds_now_us(void);
 void ds_session_init(void);
 bool ds_session_start(DsMode mode, const DiscDriveInfo *drive, DsSpindleProfile profile);
 void ds_session_cancel(void);
-void ds_session_view(DsView *view, uint32_t selected, uint32_t page_start, uint32_t page_count);
+void ds_session_view(DsView *view, uint32_t selected, uint32_t page_size, bool follow);
 bool ds_session_running(void);
 void ds_session_dispose(void);
 const char *ds_outcome_name(DsOutcome outcome);
