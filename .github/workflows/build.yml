@@ -117,10 +117,11 @@ jobs:
         run: |
           (cd dist && sha256sum --check SHA256SUMS)
           package="$RUNNER_TEMP/package"
-          mkdir -p "$package/360DiscScan/docs"
+          mkdir -p "$package/360DiscScan/docs" "$package/360DiscScan/tools"
           cp dist/default.xex dist/raw_probe.xex README.md README.ru.md CHANGELOG.md \
             LICENSE LICENSE-360Health.txt LICENSE-xsdk.txt THIRD_PARTY_NOTICES-xsdk.md "$package/360DiscScan/"
           cp docs/hardware-tests.md "$package/360DiscScan/docs/"
+          cp tools/aurora_ftp.py "$package/360DiscScan/tools/"
           if [[ -d docs/screenshots ]]; then
             cp -R docs/screenshots "$package/360DiscScan/docs/"
           fi

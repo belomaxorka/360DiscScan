@@ -41,11 +41,11 @@ Hardware tests ran on an RGH console launched from Aurora. The optional `raw_pro
 | Red | Some bytes still could not be read after retries and refinement. |
 | Gray | The block has yet to reach a verdict. |
 
-The map uses file-relative blocks of up to **1 MiB** during a full scan. DiscScan retries failed requests and narrows unresolved ranges to **64 KiB** and then **4 KiB** where possible. Drive and kernel retries, error correction, and actual spindle RPM are outside the application’s measurements.
+During a full scan, each square represents up to **1 MiB** within one file. The last square of a file can be smaller. The 1 MiB limit is fixed in this release. DiscScan retries failed requests and narrows unresolved ranges to **64 KiB** and then **4 KiB** within the same square where possible. Drive and kernel retries, error correction, and actual spindle RPM are outside the application’s measurements.
 
 **Auto** leaves the spindle profile under system control. A fixed profile is requested through XAM before reading. DiscScan requests **Quiet** after a fixed-profile run, including cancellation. The report records both command results. The fixed profile has the same 1 MiB request limit as Auto. [XAM export table](https://github.com/xenia-project/xenia/blob/master/src/xenia/kernel/xam/xam_table.inc) · [Omni360 drive control](https://github.com/JustGillin/omni360/blob/25363d32bd1cb18421f3ed6cc7652aba858e4f4a/src/DiscWorker.cpp#L30-L76)
 
-On one retail **GTA V Install Disc**, 32 MiB windows in the same file averaged **2.14 MiB/s in Auto** and **5.06 MiB/s in Full**, with 32 read requests per window. Both windows were fully readable. [Measurement notes](docs/hardware-tests.md#spindle-profile-comparison)
+On one retail **GTA V Install Disc**, 32 MiB windows in the same file averaged **2.14 MiB/s in Auto** and **5.06 MiB/s in Full**, with 32 read requests per window. Both windows were fully readable. A separate comparison found less than 1% difference in throughput between requests of 1, 4, and 8 MiB. [Measurement notes](docs/hardware-tests.md)
 
 Each scan saves a `summary.json` and `blocks.csv` in its own folder under `Reports/`. **Checked** includes blocks that reached a verdict, including recorded read failures. **Read** shows successfully read bytes. The report includes coverage, throughput, retries, available status codes, and disc and drive metadata.
 

@@ -15,6 +15,18 @@ All 64 blocks were green. The application recorded zero retries and zero unread 
 
 The same build completed a quick Auto run with five green ranges. During a separate test it cancelled a Full scan after reading 4 MiB, saved a partial report, and recorded `0x00000000` for the Quiet request.
 
+## Read request size comparison
+
+Experimental build `57a0524afe19` used two 32 MiB windows per request size in the same installation file. It made no spindle profile request. Each size read all 64 MiB assigned to it, with zero application retries.
+
+| Request size | Requests | Read time | Throughput |
+| --- | ---: | ---: | ---: |
+| 1 MiB | 64 | 29.566 s | 2.16 MiB/s |
+| 4 MiB | 16 | 29.372 s | 2.18 MiB/s |
+| 8 MiB | 8 | 29.388 s | 2.18 MiB/s |
+
+Larger requests reduced the call count. Throughput differed by less than 1% in this run.
+
 ## Complete file scan
 
 Build `ce5bd99b7025` scanned the mounted file tree. It read all **8,487,269,831 bytes** across **158 files**, with **8,230 green blocks** and zero application retries, unread bytes, or unchecked bytes. The drive reported `TSSTcorpDVD-ROM TS-H943A` and firmware revision `ms28`. The disc reported title ID `545408A7`, media ID `0C48794E`, and disc 1 of 2.
