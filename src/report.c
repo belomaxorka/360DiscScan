@@ -182,9 +182,14 @@ void ds_report_gap(DsReport *report, const char *path, uint64_t offset, uint64_t
 
 static void write_inventory(FILE *file, const OpticalInventory *inventory)
 {
-    fprintf(file, "  \"inventory\": {\"scope\":\"accessible files under Dvd:\\\\\",\"complete\":%s,"
-            "\"files\":%zu,\"bytes\":%" PRIu64 ",\"errors\":%zu,\"status\":",
-            inventory && inventory->complete ? "true" : "false", inventory ? inventory->count : 0,
+    const bool audio_cd = inventory && inventory->audio_cd;
+    fputs("  \"inventory\": {\"scope\":", file);
+    json_string(file, audio_cd ? "audio_cd_tracks" : "accessible files under " OPTICAL_ROOT);
+    fprintf(file, ",\"complete\":%s,\"files\":%zu", inventory && inventory->complete ? "true" : "false",
+            inventory && !audio_cd ? inventory->count : 0);
+    if (audio_cd)
+        fprintf(file, ",\"tracks\":%zu", inventory->count);
+    fprintf(file, ",\"bytes\":%" PRIu64 ",\"errors\":%zu,\"status\":",
             inventory ? inventory->total_bytes : 0, inventory ? inventory->errors : 0);
     status_hex(file, inventory && inventory->has_status ? &inventory->status : NULL, true);
     fputs(",\"error_path\":", file);
@@ -194,16 +199,20 @@ static void write_inventory(FILE *file, const OpticalInventory *inventory)
     fputs("},\n", file);
 }
 
-static void write_disc(FILE *file, const DsSummary *summary)
+static void write_disc(FILE *file, const DsSummary *summary, bool audio_cd)
 {
+    const bool execution_attempted = !audio_cd && summary->execution_attempted;
     fputs("  \"disc\": {\"xex_path\":", file);
-    json_string(file, OPTICAL_ROOT "default.xex");
+    json_nonempty(file, audio_cd ? "" : OPTICAL_XEX_PATH);
     fputs(",\"execution_id_status\":", file);
-    json_string(file, summary->execution_attempted ? xex_id_status_name(summary->execution_status) : "not_attempted");
+    const char *status = audio_cd ? "not_applicable" : "not_attempted";
+    if (execution_attempted)
+        status = xex_id_status_name(summary->execution_status);
+    json_string(file, status);
     fputs(",\"execution_id_io_status\":", file);
-    status_hex(file, summary->execution_attempted ? &summary->execution_io_status : NULL, true);
+    status_hex(file, execution_attempted ? &summary->execution_io_status : NULL, true);
     const XexExecutionId *id = &summary->execution_id;
-    if (summary->execution_attempted && summary->execution_status == XEX_ID_FOUND) {
+    if (execution_attempted && summary->execution_status == XEX_ID_FOUND) {
         fprintf(file, ",\"title_id\":\"%08" PRIX32 "\",\"media_id\":\"%08" PRIX32 "\","
                 "\"disc_number\":%u,\"disc_count\":%u", id->title_id, id->media_id,
                 (unsigned)id->disc_number, (unsigned)id->disc_count);
@@ -211,6 +220,20 @@ static void write_disc(FILE *file, const DsSummary *summary)
         fputs(",\"title_id\":null,\"media_id\":null,\"disc_number\":null,\"disc_count\":null", file);
     }
     fputs(",\"physical_layers\":null,\"layer_break\":null},\n", file);
+}
+
+static void write_audio_cd(FILE *file, const OpticalInventory *inventory)
+{
+    fprintf(file, "  \"audio_cd\": {\"sector_bytes\":%u,\"lba_basis\":\"toc\",\"tracks\":[",
+            (unsigned)OPTICAL_AUDIO_SECTOR_BYTES);
+    for (size_t i = 0; i < inventory->count; ++i) {
+        const OpticalFile *track = &inventory->files[i];
+        fputs(i ? ",{\"path\":" : "{\"path\":", file);
+        json_string(file, track->path);
+        fprintf(file, ",\"start_lba\":%" PRIu32 ",\"sectors\":%" PRIu64 "}",
+                track->audio_lba, track->size / OPTICAL_AUDIO_SECTOR_BYTES);
+    }
+    fputs("]},\n", file);
 }
 
 static void write_drive(FILE *file, const DsSummary *summary)
@@ -273,11 +296,14 @@ bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
         return false;
     }
     static const char *const modes[] = { "quick", "full", "benchmark" };
+    const bool audio_cd = summary->inventory && summary->inventory->audio_cd;
     fprintf(file, "{\n  \"schema\": 1,\n  \"app\": \"DiscScan\",\n  \"version\": \"%s\",\n  \"build\": \"%s\",\n  \"mode\": \"%s\",\n"
-            "  \"status\": \"%s\",\n  \"offset_basis\": \"file_bytes\",\n", DS_VERSION, DS_BUILD_ID,
-            modes[summary->mode], ds_outcome_name(summary->outcome));
+            "  \"status\": \"%s\",\n  \"offset_basis\": \"%s\",\n", DS_VERSION, DS_BUILD_ID,
+            modes[summary->mode], ds_outcome_name(summary->outcome), audio_cd ? "track_bytes" : "file_bytes");
     write_inventory(file, summary->inventory);
-    write_disc(file, summary);
+    write_disc(file, summary, audio_cd);
+    if (audio_cd)
+        write_audio_cd(file, summary->inventory);
     write_drive(file, summary);
     write_spindle(file, &summary->spindle);
     fprintf(file, "  \"coverage\": {\"planned_bytes\":%" PRIu64 ",\"read_bytes\":%" PRIu64
@@ -301,13 +327,19 @@ bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
     const double average_bps = summary->elapsed_us ? (double)summary->read_bytes * 1e6 / summary->elapsed_us : 0;
     fprintf(file, "  \"speed\": {\"elapsed_us\":%" PRIu64 ",\"average_bytes_per_second\":%.0f,"
             "\"peak_sample_bytes_per_second\":%" PRIu32 "},\n", summary->elapsed_us, average_bps, summary->peak_bps);
-    fprintf(file, "  \"policy\": {\"block_bytes\":%u,\"max_request_bytes\":%" PRIu32 ",\"refine_bytes\":[%u,%u],"
-            "\"extra_attempts\":%u,\"refinement_extra_attempts\":%u},\n", (unsigned)DS_BLOCK_SIZE, summary->max_request_bytes,
-            (unsigned)DS_MIDDLE_SIZE, (unsigned)DS_MIN_SIZE, (unsigned)DS_EXTRA_ATTEMPTS,
-            (unsigned)DS_SUBDIVISION_EXTRA_ATTEMPTS);
+    const unsigned block_bytes = audio_cd ? OPTICAL_AUDIO_REQUEST_SECTORS * OPTICAL_AUDIO_SECTOR_BYTES : DS_BLOCK_SIZE;
+    fprintf(file, "  \"policy\": {\"block_bytes\":%u,\"max_request_bytes\":%" PRIu32 ",\"refine_bytes\":[",
+            block_bytes, summary->max_request_bytes);
+    if (audio_cd)
+        fprintf(file, "%u", (unsigned)OPTICAL_AUDIO_SECTOR_BYTES);
+    else
+        fprintf(file, "%u,%u", (unsigned)DS_MIDDLE_SIZE, (unsigned)DS_MIN_SIZE);
+    fprintf(file, "],\"extra_attempts\":%u,\"refinement_extra_attempts\":%u},\n",
+            (unsigned)DS_EXTRA_ATTEMPTS, (unsigned)DS_SUBDIVISION_EXTRA_ATTEMPTS);
     if (summary->mode == DS_BENCHMARK) {
         fputs("  \"benchmark_profiles\": [\n", file);
-        for (size_t i = 0; i < DS_PROFILE_COUNT; ++i) {
+        const size_t profile_count = audio_cd ? 1 : DS_PROFILE_COUNT;
+        for (size_t i = 0; i < profile_count; ++i) {
             const DsProfileStats *profile = &summary->profiles[i];
             const double bps = profile->io_us ? (double)profile->read_bytes * 1e6 / profile->io_us : 0;
             fprintf(file, "    {\"spindle_profile\":%u,\"max_request_bytes\":%" PRIu32 ",\"planned_bytes\":%" PRIu64
@@ -315,7 +347,7 @@ bool ds_report_checkpoint(DsReport *report, const DsSummary *summary)
                     ",\"total_io_us\":%" PRIu64 ",\"read_bytes_per_io_second\":%.0f}%s\n",
                     i ? (unsigned)summary->spindle.profile : 0u, summary->max_request_bytes,
                     profile->planned_bytes, profile->read_bytes, profile->requests,
-                    profile->io_us, bps, i + 1 == DS_PROFILE_COUNT ? "" : ",");
+                    profile->io_us, bps, i + 1 == profile_count ? "" : ",");
         }
         fputs("  ],\n", file);
     }

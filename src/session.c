@@ -15,7 +15,9 @@
 
 enum {
     QUICK_BYTES = DS_MIDDLE_SIZE, CHECKPOINT_US = 5000000, SAMPLE_US = 1000000,
-    BENCH_WINDOW_TILES = 32, SPINDLE_SETTLE_MS = 3000, SPINDLE_POLL_MS = 50
+    BENCH_WINDOW_TILES = 32, SPINDLE_SETTLE_MS = 3000, SPINDLE_POLL_MS = 50,
+    AUDIO_BLOCK_BYTES = OPTICAL_AUDIO_REQUEST_SECTORS * OPTICAL_AUDIO_SECTOR_BYTES,
+    AUDIO_BUFFER_ALIGNMENT = 4096,
 };
 
 typedef struct {
@@ -123,6 +125,7 @@ static void make_cell(Cell *cell, size_t file, uint64_t offset, uint32_t length,
 
 static uint32_t make_samples(Cell *cells, const OpticalInventory *inventory, DsSummary *summary)
 {
+    const uint32_t request_bytes = summary->max_request_bytes;
     size_t first = SIZE_MAX, largest = SIZE_MAX, executable = SIZE_MAX;
     for (size_t i = 0; i < inventory->count; ++i) {
         const OpticalFile *file = &inventory->files[i];
@@ -148,11 +151,14 @@ static uint32_t make_samples(Cell *cells, const OpticalInventory *inventory, DsS
         if (i != first && i != largest && i != executable)
             continue;
         const uint64_t bytes = inventory->files[i].size;
-        const uint32_t length = bytes < QUICK_BYTES ? (uint32_t)bytes : QUICK_BYTES;
+        const uint32_t length = bytes < request_bytes ? (uint32_t)bytes : request_bytes;
         make_cell(&cells[count++], i, 0, length, summary->spindle.profile);
         summary->planned_bytes += length;
-        if (i == largest && bytes >= 3 * QUICK_BYTES) {
-            make_cell(&cells[count++], i, (bytes - length) / 2, length, summary->spindle.profile);
+        if (i == largest && bytes >= 3 * (uint64_t)request_bytes) {
+            uint64_t middle = (bytes - length) / 2;
+            if (inventory->audio_cd)
+                middle -= middle % OPTICAL_AUDIO_SECTOR_BYTES;
+            make_cell(&cells[count++], i, middle, length, summary->spindle.profile);
             make_cell(&cells[count++], i, bytes - length, length, summary->spindle.profile);
             summary->planned_bytes += length * 2;
         }
@@ -162,7 +168,7 @@ static uint32_t make_samples(Cell *cells, const OpticalInventory *inventory, DsS
 
 static bool make_benchmark(const OpticalInventory *inventory, Cell **cells, DsSummary *summary)
 {
-    const uint32_t windows = DS_PROFILE_COUNT;
+    const uint32_t windows = inventory->audio_cd ? 1 : DS_PROFILE_COUNT;
     if (!inventory->count)
         return true;
     size_t largest = 0;
@@ -171,22 +177,24 @@ static bool make_benchmark(const OpticalInventory *inventory, Cell **cells, DsSu
             largest = i;
     }
     const uint64_t file_size = inventory->files[largest].size;
-    const uint64_t available = file_size / DS_BLOCK_SIZE / windows;
+    const uint32_t block_bytes = inventory->audio_cd && file_size && file_size < summary->max_request_bytes
+        ? (uint32_t)file_size : summary->max_request_bytes;
+    const uint64_t available = file_size / block_bytes / windows;
     const uint32_t tiles = available < BENCH_WINDOW_TILES ? (uint32_t)available : BENCH_WINDOW_TILES;
     if (!tiles)
         return true;
     *cells = calloc(windows * tiles, sizeof **cells);
     if (!*cells)
         return false;
-    summary->planned_bytes = (uint64_t)windows * tiles * DS_BLOCK_SIZE;
+    summary->planned_bytes = (uint64_t)windows * tiles * block_bytes;
     uint64_t offset = (file_size - summary->planned_bytes) / 2;
-    offset -= offset % DS_BLOCK_SIZE;
+    offset -= offset % block_bytes;
     for (uint32_t window = 0; window < windows; ++window) {
         const DsSpindleProfile profile = window ? summary->spindle.profile : DS_SPINDLE_AUTO;
-        summary->profiles[window].planned_bytes = tiles * (uint64_t)DS_BLOCK_SIZE;
+        summary->profiles[window].planned_bytes = tiles * (uint64_t)block_bytes;
         for (uint32_t i = 0; i < tiles; ++i) {
-            make_cell(&(*cells)[summary->total_cells++], largest, offset, DS_BLOCK_SIZE, profile);
-            offset += DS_BLOCK_SIZE;
+            make_cell(&(*cells)[summary->total_cells++], largest, offset, block_bytes, profile);
+            offset += block_bytes;
         }
     }
     return true;
@@ -207,10 +215,11 @@ static bool make_plan(const OpticalInventory *inventory, Cell **cells, DsSummary
         return true;
     }
 
+    const uint32_t block_bytes = summary->max_request_bytes;
     uint64_t number = 0;
     for (size_t i = 0; i < inventory->count; ++i) {
         const uint64_t size = inventory->files[i].size;
-        number += size / DS_BLOCK_SIZE + (size % DS_BLOCK_SIZE != 0);
+        number += size / block_bytes + (size % block_bytes != 0);
     }
     if (number > UINT32_MAX || number > SIZE_MAX / sizeof **cells)
         return false;
@@ -222,7 +231,7 @@ static bool make_plan(const OpticalInventory *inventory, Cell **cells, DsSummary
     for (size_t i = 0; i < inventory->count; ++i) {
         const uint64_t size = inventory->files[i].size;
         for (uint64_t offset = 0; offset < size;) {
-            const uint32_t length = size - offset < DS_BLOCK_SIZE ? (uint32_t)(size - offset) : DS_BLOCK_SIZE;
+            const uint32_t length = size - offset < block_bytes ? (uint32_t)(size - offset) : block_bytes;
             make_cell(&(*cells)[(*count)++], i, offset, length, summary->spindle.profile);
             offset += length;
         }
@@ -236,7 +245,8 @@ typedef struct {
     const char *path;
     DsReport *report;
     unsigned char *buffer;
-    bool checksum;
+    bool checksum, audio_cd;
+    uint32_t audio_lba;
     uint32_t crc;
 } Reader;
 
@@ -248,7 +258,8 @@ static DsOpenAttempt try_open_file(void *opaque, uint32_t attempt)
     session.pending_open_start_us = start;
     session.open_attempt = attempt;
     unlock();
-    const uint32_t status = optical_open(reader->path, &reader->handle);
+    const uint32_t status = reader->audio_cd ? optical_audio_open(&reader->handle) :
+        optical_open(reader->path, &reader->handle);
     const uint64_t elapsed = ds_now_us() - start;
     lock();
     session.open_attempt = 0;
@@ -272,25 +283,40 @@ static uint32_t crc32_update(uint32_t crc, const unsigned char *data, uint32_t b
     return crc;
 }
 
-static DsIoResult read_dvd(void *opaque, uint64_t offset, uint32_t length)
+static OpticalRead read_audio(Reader *reader, uint64_t offset, uint32_t length)
+{
+    const uint64_t lba = reader->audio_lba + offset / OPTICAL_AUDIO_SECTOR_BYTES;
+    const uint32_t sectors = length / OPTICAL_AUDIO_SECTOR_BYTES;
+    if (offset % OPTICAL_AUDIO_SECTOR_BYTES || length % OPTICAL_AUDIO_SECTOR_BYTES ||
+        !sectors || sectors > OPTICAL_AUDIO_REQUEST_SECTORS || lba + sectors - 1 > UINT32_MAX)
+        return (OpticalRead){.status = (uint32_t)STATUS_INVALID_PARAMETER};
+
+    OpticalRead read = optical_audio_read(reader->handle, (uint32_t)lba, sectors, reader->buffer);
+    if (read.bytes <= length)
+        read.bytes -= read.bytes % OPTICAL_AUDIO_SECTOR_BYTES;
+    return read;
+}
+
+static DsIoResult read_optical(void *opaque, uint64_t offset, uint32_t length)
 {
     Reader *reader = opaque;
     const uint64_t start = ds_now_us();
     lock();
     session.pending_read_start_us = start;
     unlock();
-    const OpticalRead read = optical_read(reader->handle, offset, reader->buffer, length);
+    const OpticalRead read = reader->audio_cd ? read_audio(reader, offset, length) :
+        optical_read(reader->handle, offset, reader->buffer, length);
     const uint64_t elapsed = ds_now_us() - start;
     lock();
     session.pending_read_start_us = 0;
     unlock();
-    const bool success = optical_status_ok(read.status);
-    DsIoKind kind = success ? DS_IO_OK : DS_IO_ERROR;
-    if (!success && optical_status_media_removed(read.status))
-        kind = DS_IO_MEDIA_CHANGED;
-    if (success && read.bytes <= length && reader->checksum)
-        reader->crc = crc32_update(reader->crc, reader->buffer, read.bytes);
-    return (DsIoResult){ .bytes = read.bytes, .status = read.status, .latency_us = elapsed, .kind = kind };
+    const bool media_changed = read.media_changed || optical_status_media_removed(read.status);
+    const bool success = !media_changed && optical_status_ok(read.status);
+    const DsIoKind kind = media_changed ? DS_IO_MEDIA_CHANGED : success ? DS_IO_OK : DS_IO_ERROR;
+    const uint32_t bytes = media_changed ? 0 : read.bytes;
+    if (success && bytes <= length && reader->checksum)
+        reader->crc = crc32_update(reader->crc, reader->buffer, bytes);
+    return (DsIoResult){ .bytes = bytes, .status = read.status, .latency_us = elapsed, .kind = kind };
 }
 
 static void report_gap(void *opaque, const DsGap *gap)
@@ -450,8 +476,12 @@ static void read_tile(DsReport *report, DsSummary *summary, Reader *reader, Cell
 {
     DsTile tile = cell->tile;
     reader->crc = UINT32_MAX;
-    tile.result = ds_scan_block_with_budget(tile.offset, tile.length, DS_RETRY_BUDGET_US,
-                                           read_dvd, cancelled, report_gap, reader);
+    if (reader->audio_cd)
+        tile.result = ds_scan_sector_block_with_budget(tile.offset, tile.length, OPTICAL_AUDIO_SECTOR_BYTES,
+                                                       DS_RETRY_BUDGET_US, read_optical, cancelled, report_gap, reader);
+    else
+        tile.result = ds_scan_block_with_budget(tile.offset, tile.length, DS_RETRY_BUDGET_US,
+                                               read_optical, cancelled, report_gap, reader);
     summary->outcome = stopped(tile.result.stop);
     const uint32_t crc = reader->crc ^ UINT32_MAX;
     ds_report_tile(report, reader->path, &tile,
@@ -477,7 +507,9 @@ static void run_plan(DsReport *report, DsSummary *summary, Reader *reader, Cell 
         unlock();
         Cell *cell = &cells[cursor];
         DsTile tile = cell->tile;
-        reader->path = session.inventory.files[cell->file].path;
+        const OpticalFile *const file = &session.inventory.files[cell->file];
+        reader->path = file->path;
+        reader->audio_lba = file->audio_lba;
         if (cell->file != opened_file) {
             if (handle_open)
                 optical_close(reader->handle);
@@ -508,7 +540,7 @@ static void run_plan(DsReport *report, DsSummary *summary, Reader *reader, Cell 
                 summary->outcome = DS_CANCELLED;
                 break;
             }
-            if (!prepared || active != tile.profile) {
+            if (!reader->audio_cd && (!prepared || active != tile.profile)) {
                 if (!prepare_spindle(summary, tile.profile))
                     break;
                 active = tile.profile;
@@ -584,7 +616,20 @@ static uint32_t scan_worker(void *context)
         goto finish;
     }
 
-    OpticalInventory inventory = optical_inventory(cancelled, NULL);
+    reader.audio_cd = !cancelled(NULL) && optical_audio_cd_present();
+    if (reader.audio_cd) {
+        summary.max_request_bytes = AUDIO_BLOCK_BYTES;
+        summary.spindle = (DsSpindleReport){
+            .profile = DS_SPINDLE_AUTO, .start = DS_SPINDLE_START_AUTO, .prepared = true,
+        };
+        lock();
+        session.inventory.audio_cd = true;
+        session.spindle = summary.spindle;
+        unlock();
+    }
+    OpticalInventory inventory = reader.audio_cd ? optical_audio_inventory(cancelled, NULL) :
+        optical_inventory(cancelled, NULL);
+    inventory.audio_cd = reader.audio_cd;
     lock();
     session.inventory = inventory;
     session.shown_files = (uint32_t)inventory.count;
@@ -610,7 +655,7 @@ static uint32_t scan_worker(void *context)
     else if (!summary.total_cells)
         summary.outcome = inventory.complete ? DS_NO_FILES : DS_INCOMPLETE_INVENTORY;
 
-    if (summary.outcome == DS_RUNNING) {
+    if (summary.outcome == DS_RUNNING && !reader.audio_cd) {
         summary.execution_status = optical_execution_id(&summary.execution_id, &summary.execution_io_status,
                                                         cancelled, NULL);
         summary.execution_attempted = true;
@@ -620,7 +665,9 @@ static uint32_t scan_worker(void *context)
             summary.outcome = DS_CANCELLED;
     }
     if (summary.outcome == DS_RUNNING) {
-        reader.buffer = malloc(summary.max_request_bytes);
+        reader.buffer = reader.audio_cd ?
+            MmAllocatePhysicalMemoryEx(0, summary.max_request_bytes, PAGE_READWRITE, 0, UINT32_MAX,
+                                       AUDIO_BUFFER_ALIGNMENT) : malloc(summary.max_request_bytes);
         if (!reader.buffer)
             summary.outcome = DS_RESOURCE_ERROR;
     }
@@ -642,8 +689,12 @@ finish:
     lock();
     session.phase = DS_SAVING;
     unlock();
-    finish_spindle(&summary);
-    free(reader.buffer);
+    if (!reader.audio_cd)
+        finish_spindle(&summary);
+    if (reader.audio_cd && reader.buffer)
+        MmFreePhysicalMemory(0, reader.buffer);
+    else
+        free(reader.buffer);
     if (report.csv && !ds_report_checkpoint(&report, &summary))
         summary.outcome = DS_REPORT_ERROR;
     if (!ds_report_close(&report))
@@ -744,6 +795,7 @@ void ds_session_view(DsView *view, uint32_t selected, uint32_t page_size, bool f
     view->phase = session.phase;
     view->outcome = session.outcome;
     view->cancelling = cancelled(NULL);
+    view->audio_cd = session.inventory.audio_cd;
     view->cells = session.cell_count;
     view->spindle = session.spindle;
     view->files = session.shown_files;

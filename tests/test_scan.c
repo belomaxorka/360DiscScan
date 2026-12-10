@@ -444,6 +444,35 @@ static void test_budget_cancel_and_removal_precedence(void)
     CHECK(disk.gap_count == 1 && disk.gaps[0].status == no_media_status);
 }
 
+static DsIoResult read_audio_fixture(void *context, uint64_t offset, uint32_t length)
+{
+    enum { SECTOR = 2352 };
+    TestDisk *disk = context;
+    CHECK(offset % SECTOR == 0 && length % SECTOR == 0);
+    CHECK(offset < 3 * SECTOR && length <= 3 * SECTOR - offset);
+    if (disk->calls++ == 0)
+        return (DsIoResult){.kind = DS_IO_OK, .bytes = SECTOR + 1};
+    if (offset == SECTOR)
+        return (DsIoResult){.kind = DS_IO_ERROR, .status = bad_status};
+    return (DsIoResult){.kind = DS_IO_OK, .bytes = length};
+}
+
+static void test_audio_sector_refinement(void)
+{
+    enum { SECTOR = 2352 };
+    TestDisk disk = {0};
+    const DsBlockResult result = ds_scan_sector_block_with_budget(0, 3 * SECTOR, SECTOR,
+        RETRY_BUDGET_US, read_audio_fixture, fake_cancel, record_gap, &disk);
+    CHECK(result.state == DS_RED && result.stop == DS_STOP_NONE);
+    CHECK(result.read_bytes == 2 * SECTOR && result.unread_bytes == SECTOR && result.unchecked_bytes == 0);
+    CHECK(disk.gap_count == 1 && disk.gaps[0].offset == SECTOR && disk.gaps[0].length == SECTOR);
+    CHECK(result.attempts == 6);
+    const DsBlockResult invalid = ds_scan_sector_block_with_budget(1, SECTOR, SECTOR,
+        RETRY_BUDGET_US, read_audio_fixture, fake_cancel, record_gap, &disk);
+    CHECK(invalid.stop == DS_STOP_INVALID_RANGE && invalid.unchecked_bytes == SECTOR);
+    CHECK(disk.calls == 6);
+}
+
 int main(void)
 {
     test_success();
@@ -463,6 +492,7 @@ int main(void)
     test_budget_stops_before_refinement();
     test_budget_preserves_confirmed_terminal_gap();
     test_budget_cancel_and_removal_precedence();
+    test_audio_sector_refinement();
     puts("DiscScan core cases passed (including offsets above 4 GiB).");
     return EXIT_SUCCESS;
 }

@@ -110,14 +110,16 @@ static const char *phase_name(const DsView *view)
 {
     if (view->cancelling && (view->phase == DS_SPINDLE ||
                             view->phase == DS_READING || view->phase == DS_INVENTORY))
-        return "Cancel requested. Waiting for the current DVD request.";
+        return "Cancel requested. Waiting for the current disc request.";
     switch (view->phase) {
     case DS_IDLE: return "Ready";
     case DS_SPINDLE: return "Preparing the requested drive profile";
-    case DS_INVENTORY: return "Listing Dvd:\\ and checking the disc header";
+    case DS_INVENTORY: return "Detecting disc and listing readable ranges";
     case DS_READING:
         if (view->mode == DS_BENCHMARK)
-            return "Measuring DVD throughput";
+            return view->audio_cd ? "Measuring Audio CD throughput in Auto" : "Measuring DVD throughput";
+        if (view->audio_cd)
+            return view->mode == DS_QUICK ? "Reading Audio CD samples" : "Scanning audio tracks";
         return view->mode == DS_QUICK ? "Reading sample ranges" : "Scanning accessible files";
     case DS_SAVING: return "Saving reports";
     case DS_FINISHED:
@@ -125,13 +127,14 @@ static const char *phase_name(const DsView *view)
         case DS_COMPLETE: return "Pass completed";
         case DS_CANCELLED: return "Cancelled";
         case DS_MEDIA_REMOVED: return "Disc removed, changed or absent";
-        case DS_INCOMPLETE_INVENTORY: return "File listing incomplete. See summary.json.";
-        case DS_NO_FILES: return "No readable file ranges found";
+        case DS_INCOMPLETE_INVENTORY:
+            return view->audio_cd ? "Audio track list incomplete. See summary.json." : "File listing incomplete. See summary.json.";
+        case DS_NO_FILES: return view->audio_cd ? "No readable audio track ranges found" : "No readable file ranges found";
         case DS_RESOURCE_ERROR: return "Could not start or allocate the scan";
         case DS_REPORT_ERROR: return "Could not save report";
         case DS_SPINDLE_ERROR: return "Drive profile command failed. See summary.json.";
         case DS_PARTIAL_RETRY_BUDGET: return "Partial pass: retry time limit";
-        case DS_PARTIAL_FILE_ACCESS: return "Partial pass: file open errors";
+        case DS_PARTIAL_FILE_ACCESS: return view->audio_cd ? "Partial pass: CD access errors" : "Partial pass: file open errors";
         case DS_RUNNING: break;
         }
         break;
@@ -152,12 +155,13 @@ static void draw_phase(const Screen *screen, const DsView *view, int32_t y)
             status = streak;
         } else if (view->pending_open_us >= DS_OPEN_BUDGET_US)
             status = " | Still pending";
-        line(screen, x, y, 1, ACCENT, "Opening file %" PRIu32 "/%u | %.1f s%s", view->open_attempt,
+        line(screen, x, y, 1, ACCENT, "Opening %s %" PRIu32 "/%u | %.1f s%s",
+             view->audio_cd ? "CD drive" : "file", view->open_attempt,
              (unsigned)(DS_EXTRA_ATTEMPTS + 1), (double)view->pending_open_us / 1000000, status);
     } else if (view->pending_read_us >= DS_RETRY_BUDGET_US) {
         line(screen, x, y, 1, ACCENT, "%s: %" PRIu64 " s",
-             view->cancelling ? "Cancel pending" : "DVD request pending", view->pending_read_us / 1000000);
-    } else if (view->phase == DS_FINISHED && view->open_failed_files &&
+             view->cancelling ? "Cancel pending" : "Disc request pending", view->pending_read_us / 1000000);
+    } else if (!view->audio_cd && view->phase == DS_FINISHED && view->open_failed_files &&
                (view->outcome == DS_PARTIAL_FILE_ACCESS || view->outcome == DS_INCOMPLETE_INVENTORY ||
                 view->outcome == DS_CANCELLED)) {
         const char *status = phase_name(view);
@@ -219,7 +223,8 @@ static void draw_speed(const Screen *screen, const DsView *view)
         if (view->speed[i] > peak)
             peak = view->speed[i];
     }
-    line(screen, screen->left, screen->grid_y, 1, MUTED, "Peak %.2f MiB/s", (double)peak / 1048576);
+    line(screen, screen->left, screen->grid_y, 1, MUTED, "Peak %.2f %s/s",
+         (double)peak / (view->audio_cd ? 1024 : 1048576), view->audio_cd ? "KiB" : "MiB");
     const uint32_t rows = (uint32_t)(screen->detail_y - screen->grid_y - 23) / 20;
     for (uint32_t row = 0; row < rows; ++row) {
         char glyphs[DS_SPEED_POINTS * 4 + 1], *out = glyphs;
@@ -266,17 +271,24 @@ static void draw_detail(const Screen *screen, const DsView *view)
     const int32_t x = screen->left, y = screen->detail_y;
     if (screen->graph) {
         const double elapsed = (double)view->elapsed_us / 1e6;
-        const double average = elapsed > 0 ? (double)view->read_bytes / elapsed / 1048576 : 0;
-        line(screen, x, y, 1, INK, "Latest %.2f MiB/s   Average %.2f MiB/s", (double)view->recent_bps / 1048576, average);
+        const unsigned scale = view->audio_cd ? 1024 : 1048576;
+        const char *unit = view->audio_cd ? "KiB" : "MiB";
+        const double average = elapsed > 0 ? (double)view->read_bytes / elapsed / scale : 0;
+        line(screen, x, y, 1, INK, "Latest %.2f %s/s  Avg %.2f %s/s", (double)view->recent_bps / scale, unit, average, unit);
         line(screen, x, y + 20, 1, MUTED, "Unique bytes per elapsed second");
     } else if (view->cells) {
         draw_path(screen, y, INK, view->file);
         const DsBlockResult *result = &view->tile.result;
-        line(screen, x, y + 20, 1, MUTED, "#%" PRIu32 "  Offset %" PRIu64 "  Length %" PRIu32,
-             view->selected + 1, view->tile.offset, view->tile.length);
+        if (view->audio_cd)
+            line(screen, x, y + 20, 1, MUTED, "Track offset %" PRIu64 " B | Length %" PRIu32 " B",
+                 view->tile.offset, view->tile.length);
+        else
+            line(screen, x, y + 20, 1, MUTED, "#%" PRIu32 "  Offset %" PRIu64 "  Length %" PRIu32,
+                 view->selected + 1, view->tile.offset, view->tile.length);
         if (view->tile.open_failed) {
+            const char *reason = view->tile.open_limited ? "Open time limit" : "Open failed";
             line(screen, x, y + 40, 1, MUTED, "%s | NTSTATUS 0x%08" PRIX32,
-                 view->tile.open_limited ? "File open limit" : "File open failed", view->tile.open_status);
+                 reason, view->tile.open_status);
         } else if (result->stop == DS_STOP_RETRY_BUDGET) {
             char unchecked[32];
             format_bytes(unchecked, sizeof unchecked, result->unchecked_bytes);
@@ -319,8 +331,9 @@ static void draw_drive(const Screen *screen, const DiscDriveInfo *drive)
 static void draw_progress(const Screen *screen, const DsView *view, int32_t y)
 {
     const int32_t x = screen->left;
+    const char *entries = view->audio_cd ? "tracks" : "files";
     if (!view->planned_bytes) {
-        line(screen, x, y, 1, MUTED, "%" PRIu32 " files", view->files);
+        line(screen, x, y, 1, MUTED, "%" PRIu32 " %s", view->files, entries);
         return;
     }
 
@@ -331,11 +344,11 @@ static void draw_progress(const Screen *screen, const DsView *view, int32_t y)
         if (tenths >= 1000)
             tenths = 999;
     }
-    if (view->mode == DS_FULL)
+    if (view->mode == DS_FULL && !view->audio_cd)
         line(screen, x, y, 1, INK, "Checked %u.%u%% | %" PRIu32 " files | Max %u MiB/read",
              tenths / 10, tenths % 10, view->files, (unsigned)(DS_BLOCK_SIZE / (1024 * 1024)));
     else
-        line(screen, x, y, 1, INK, "Checked %u.%u%% | %" PRIu32 " files", tenths / 10, tenths % 10, view->files);
+        line(screen, x, y, 1, INK, "Checked %u.%u%% | %" PRIu32 " %s", tenths / 10, tenths % 10, view->files, entries);
     char read[32], planned[32], unread_amount[32];
     format_bytes(read, sizeof read, view->read_bytes);
     format_bytes(planned, sizeof planned, view->planned_bytes);
@@ -424,8 +437,8 @@ static void draw(const Screen *screen, const DsView *view, const DiscDriveInfo *
         line(screen, x, screen->bottom - 31, 1, MUTED, "%s",
              screen->graph ? "B Cancel   RB Map" : "B Cancel   RB Speed   D-pad Select   LT/RT Page");
     } else {
-        line(screen, x, screen->bottom - 44, 1, MUTED, "A Quick  X Full  Start Compare  Y Drive  B Exit");
-        line(screen, x, screen->bottom - 23, 1, MUTED, "LB Profile %s  RB %s  D-pad  LT/RT Page",
+        line(screen, x, screen->bottom - 44, 1, MUTED, "A Quick  X Full  Start Speed  Y Drive  B Exit");
+        line(screen, x, screen->bottom - 23, 1, MUTED, "LB DVD Profile %s  RB %s  D-pad  LT/RT Page",
              ds_spindle_profile_name(screen->spindle_profile), screen->graph ? "Map" : "Speed");
     }
 }

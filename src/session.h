@@ -45,7 +45,7 @@ typedef struct {
     DsMode mode;
     DsPhase phase;
     DsOutcome outcome;
-    bool cancelling;
+    bool cancelling, audio_cd;
     uint32_t cells, files;
     uint32_t selected, page_start, page_cells, page_checked;
     DsSpindleReport spindle;

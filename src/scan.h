@@ -77,6 +77,12 @@ DsBlockResult ds_scan_block(uint64_t offset, uint32_t length, DsReadFn read,
 DsBlockResult ds_scan_block_with_budget(uint64_t offset, uint32_t length, uint64_t budget_us,
                                         DsReadFn read, DsCancelFn cancelled, DsGapFn gap, void *context);
 
+/* Operates on whole sectors and refines a failed range directly to sectors.
+ * A short result advances by the whole-sector portion of its valid prefix. */
+DsBlockResult ds_scan_sector_block_with_budget(uint64_t offset, uint32_t length, uint32_t sector_bytes,
+                                               uint64_t budget_us, DsReadFn read,
+                                               DsCancelFn cancelled, DsGapFn gap, void *context);
+
 /* initial is this tile's portion of an already-issued read. The valid prefix
  * counts even if cancellation has since been requested. Shared request metrics
  * can be tracked by the caller instead of giving each tile the same latency. */
