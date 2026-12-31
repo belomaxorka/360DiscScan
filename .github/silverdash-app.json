@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "360DiscScan",
+  "category": "apps",
+  "format": "xex",
+  "summary": "Disc readability scan and drive benchmark.",
+  "launch": "360DiskScan.xex",
+  "license": "MIT"
+}
