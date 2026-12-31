@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `silverdash-app.json` to each release, the manifest the [Silverdash360 store](https://digiex.github.io/Silverdash360-Store/) lists 360DiscScan from.
+
 ## 1.0.1
 
 - Scan Audio CD tracks sector by sector and record track boundaries in the reports.

@@ -142,12 +142,17 @@ jobs:
             echo "::error file=CHANGELOG.md::Add release notes for $GITHUB_REF_NAME."
             exit 1
           fi
+      - name: Write the Silverdash360 store manifest
+        run: |
+          jq --arg version "${GITHUB_REF_NAME#v}" --arg package "360DiscScan-$GITHUB_REF_NAME.zip" \
+            '. + {version: $version, package: $package}' .github/silverdash-app.json > dist/silverdash-app.json
+          cat dist/silverdash-app.json
       - name: Publish files to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           assets=(dist/"360DiscScan-$GITHUB_REF_NAME.zip" dist/360DiskScan.xex
-            dist/SHA256SUMS dist/LICENSE)
+            dist/SHA256SUMS dist/LICENSE dist/silverdash-app.json)
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null); then
             if [[ "$draft" == false ]]; then
               echo "$GITHUB_REF_NAME is already published."
